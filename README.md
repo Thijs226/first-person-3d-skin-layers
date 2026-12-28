@@ -63,6 +63,11 @@ cargo horizon-mod build   # packs target/horizon-mod/*.hmod, fetches the SDK
 cargo horizon-mod run -- --resources /path/to/prepared/resources
 ```
 
+Build status: compile-verified against the pinned SDK (Horizon nightly
+`a397caeaceaf`, 2026-12-28): `cargo horizon-mod build` produces
+`target/horizon-mod/first_person_3d_skin_layers.hmod` and the native
+library cleanly. Geometry tests pass (4 tests, command below).
+
 `cargo horizon-mod update` moves the pin to a newer Horizon build.
 Share the `.hmod`, not a compiled library. Native mods run with the
 player's rights and need the launcher's native-code trust opt-in.
