@@ -1,0 +1,127 @@
+//! First-Person 3D Skin Layers: extrudes the first-person arm's sleeve
+//! texels into slabs, matching Horizon's built-in third-person 3D skin
+//! layers (`threeDSkinLayers`) in first person.
+//!
+//! How: the `render_arm` hook fires before the first-person arm is drawn
+//! (empty main hand and the arms under a held map — every case where
+//! vanilla draws the arm), with the draw pose at the arm model's origin.
+//! The mod bakes the vanilla player layer, replaces the sleeve part's flat
+//! polygons with per-texel slabs (see `geometry`), draws the arm itself
+//! with the local player's skin sprite, and cancels vanilla's flat arm.
+//!
+//! Known limits, honestly:
+//! - The mod API gives the arm sprite's name, not the skin's pixels, so
+//!   every texel gets a slab; transparent texels rely on the entity
+//!   cutout render type discarding their faces.
+//! - This only covers first person. Third person is the built-in
+//!   `threeDSkinLayers` option; enable both for the full effect. The mod
+//!   cannot read that option, so it has its own toggle and depth setting
+//!   (Options > Mods), mirroring `threeDSkinLayersDepth`'s values.
+mod geometry;
+
+use geometry::Face;
+use mod_api::{
+    ClientHost, Flow, Hooks, ModelPart, ModelPolygon, ModelVertex, Registrar,
+    RegistrationContext, RenderArmEvent, SettingSpec,
+};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+const MOD_ID: &str = "first_person_3d_skin_layers";
+
+#[derive(Default)]
+struct Mod {
+    /// Baked, extruded arms by (slim, left, depth choice). Baked once;
+    /// the player layer is read from resources on each bake, so never
+    /// bake per frame.
+    arms: Mutex<HashMap<(bool, bool, u32), ModelPart>>,
+}
+
+impl Mod {
+    fn arm(&self, host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> Option<ModelPart> {
+        let key = (slim, left, choice);
+        if let Some(arm) = self.arms.lock().unwrap().get(&key) {
+            return Some(arm.clone());
+        }
+        let layer = if slim { "minecraft:player_slim#main" } else { "minecraft:player#main" };
+        let model = host.bake_layer(layer)?;
+        let (arm_name, sleeve_name) = if left {
+            ("left_arm", "left_sleeve")
+        } else {
+            ("right_arm", "right_sleeve")
+        };
+        let mut arm = model.get_child(arm_name)?.clone();
+        // The draw pose is already at the arm model's origin, posed as
+        // vanilla's arm; only the rest-pose outward turn remains.
+        arm.x = 0.0;
+        arm.y = 0.0;
+        arm.z = 0.0;
+        arm.x_rot = 0.0;
+        arm.y_rot = 0.0;
+        arm.z_rot = if left { -0.1 } else { 0.1 };
+        if let Some(sleeve) = arm.get_child_mut(sleeve_name) {
+            sleeve.x = 0.0;
+            sleeve.y = 0.0;
+            sleeve.z = 0.0;
+            sleeve.x_rot = 0.0;
+            sleeve.y_rot = 0.0;
+            sleeve.z_rot = 0.0;
+            let faces: Vec<Face> = sleeve
+                .polygons
+                .iter()
+                .map(|p| Face {
+                    corners: p.vertices.map(|v| (v.pos, [v.u, v.v])),
+                    normal: p.normal,
+                })
+                .collect();
+            sleeve.polygons = geometry::extrude(&faces, geometry::depth_of(choice))
+                .into_iter()
+                .map(|f| {
+                    ModelPolygon::new(
+                        f.corners.map(|(pos, uv)| ModelVertex::new(pos, uv[0], uv[1])),
+                        f.normal,
+                    )
+                })
+                .collect();
+        }
+        self.arms.lock().unwrap().insert(key, arm.clone());
+        Some(arm)
+    }
+}
+
+#[mod_api::horizon_mod]
+impl Hooks for Mod {
+    fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
+        let _ = registrar.register_setting(
+            SettingSpec::toggle("enabled", format!("{MOD_ID}.setting.enabled"), true)
+                .tooltip(format!("{MOD_ID}.setting.enabled.tooltip")),
+        );
+        let _ = registrar.register_setting(
+            SettingSpec::choice(
+                "depth",
+                format!("{MOD_ID}.setting.depth"),
+                geometry::DEPTHS.iter().map(|d| format!("{MOD_ID}.setting.depth.{d}")),
+                1,
+            )
+            .tooltip(format!("{MOD_ID}.setting.depth.tooltip")),
+        );
+    }
+
+    fn render_arm(&self, host: &dyn ClientHost, event: &mut RenderArmEvent<'_>) -> Flow {
+        if !host.setting_bool("enabled").unwrap_or(true) {
+            return Flow::Continue;
+        }
+        let Some((sprite, slim)) = host.local_player_arm_skin() else {
+            return Flow::Continue;
+        };
+        let choice = host.setting_choice("depth").unwrap_or(1);
+        let Some(arm) = self.arm(host, slim, event.left, choice) else {
+            return Flow::Continue;
+        };
+        if event.draw.model_part(&arm, sprite, 0xFFFFFF) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+}

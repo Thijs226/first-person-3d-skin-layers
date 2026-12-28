@@ -1,0 +1,12 @@
+id = "first_person_3d_skin_layers"
+name = "First-Person 3D Skin Layers"
+version = "0.1.0"
+description = "Extrudes the first-person arm's sleeve into 3D slabs, matching Horizon's built-in 3D skin layers in first person."
+authors = ["Thijs226"]
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[native]
+game = "26.4.1"
+horizon = "380ca7fd56f43f2b07c1a39011245de1366b4b6a"
