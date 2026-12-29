@@ -29,21 +29,55 @@ pub fn depth_of(choice: u32) -> f32 {
     DEPTHS.get(choice as usize).copied().unwrap_or(1.0)
 }
 
-/// How many texels a face spans, from its uv size on a 64x64 skin.
+/// Count texels along the actual edges. A rotated quad can run along V
+/// first, and a mirrored one can run backwards. Leave custom UVs alone.
 fn texel_grid(face: &Face) -> Option<(usize, usize)> {
-    let us: Vec<f32> = face.corners.iter().map(|c| c.1[0]).collect();
-    let vs: Vec<f32> = face.corners.iter().map(|c| c.1[1]).collect();
-    let span = |xs: &[f32]| xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
-    let cols = (span(&us) * 64.0).round();
-    let rows = (span(&vs) * 64.0).round();
-    if cols < 1.0 || rows < 1.0 || cols > 64.0 || rows > 64.0 {
+    let uv = face.corners.map(|(_, uv)| uv.map(|v| v * 64.0));
+    if !uv
+        .iter()
+        .flatten()
+        .all(|v| (0.0..=64.0).contains(v) && v.fract() == 0.0)
+    {
         return None;
     }
-    Some((cols as usize, rows as usize))
+    let [a, b, c, d] = uv;
+    let u = usize::from(a[0] == b[0]);
+    let v = 1 - u;
+    if a[v] != b[v] || b[u] != c[u] || c[v] != d[v] || d[u] != a[u] {
+        return None;
+    }
+    let cols = (a[u] - b[u]).abs() as usize;
+    let rows = (c[v] - b[v]).abs() as usize;
+    (cols > 0 && rows > 0).then_some((cols, rows))
+}
+
+fn difference(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn unit(n: [f32; 3]) -> Option<[f32; 3]> {
+    let len = dot(n, n).sqrt();
+    (len.is_finite() && len > 0.0).then(|| n.map(|v| v / len))
 }
 
 fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
 }
 fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
@@ -62,19 +96,39 @@ fn at(face: &Face, cols: usize, rows: usize, col: usize, row: usize) -> ([f32; 3
 }
 
 fn pushed(p: [f32; 3], normal: [f32; 3], depth: f32) -> [f32; 3] {
-    [p[0] + normal[0] * depth, p[1] + normal[1] * depth, p[2] + normal[2] * depth]
+    [
+        p[0] + normal[0] * depth,
+        p[1] + normal[1] * depth,
+        p[2] + normal[2] * depth,
+    ]
 }
 
 /// Extrude every face: for each texel, the outer quad at `depth` plus the
 /// four side quads joining it to the face. Faces whose uv is not a texel
 /// grid are kept flat, unchanged.
 pub fn extrude(faces: &[Face], depth: f32) -> Vec<Face> {
+    if !depth.is_finite() || depth <= 0.0 {
+        return faces.to_vec();
+    }
     let mut out = Vec::new();
     for face in faces {
-        let Some((cols, rows)) = texel_grid(face) else {
+        let (Some((cols, rows)), Some(normal)) = (texel_grid(face), unit(face.normal)) else {
             out.push(*face);
             continue;
         };
+        let positions = face.corners.map(|(pos, _)| pos);
+        if !positions.iter().flatten().all(|v| v.is_finite()) {
+            out.push(*face);
+            continue;
+        }
+        let [a, b, c, _] = positions;
+        let winding = dot(cross(difference(b, a), difference(c, b)), normal);
+        if !winding.is_finite() || winding == 0.0 {
+            out.push(*face);
+            continue;
+        }
+        let outward = normal.map(|v| v * winding.signum());
+        out.reserve(cols * rows * 5);
         for row in 0..rows {
             for col in 0..cols {
                 // Cell corners: right-top, left-top, left-bottom, right-bottom.
@@ -85,47 +139,30 @@ pub fn extrude(faces: &[Face], depth: f32) -> Vec<Face> {
                     at(face, cols, rows, col + 1, row + 1),
                 ];
                 let outer: [([f32; 3], [f32; 2]); 4] =
-                    cell.map(|(pos, uv)| (pushed(pos, face.normal, depth), uv));
-                out.push(Face { corners: outer, normal: face.normal });
-                // Sides: each cell edge, outer edge first so winding faces out.
+                    cell.map(|(pos, uv)| (pushed(pos, normal, depth), uv));
+                out.push(Face {
+                    corners: outer,
+                    normal,
+                });
+                // A boundary UV can sample the neighbouring pixel, filling
+                // transparent holes or punching holes in painted walls.
+                let uv = lerp2(cell[0].1, cell[2].1, 0.5);
                 for edge in 0..4 {
-                    let a = cell[edge];
-                    let b = cell[(edge + 1) % 4];
-                    let side_normal = side_normal(face.normal, a.0, b.0);
+                    let next = (edge + 1) % 4;
+                    let a = cell[edge].0;
+                    let b = cell[next].0;
+                    let Some(side) = unit(cross(difference(b, a), outward)) else {
+                        continue;
+                    };
                     out.push(Face {
-                        corners: [
-                            (pushed(b.0, face.normal, depth), b.1),
-                            (pushed(a.0, face.normal, depth), a.1),
-                            (a.0, a.1),
-                            (b.0, b.1),
-                        ],
-                        normal: side_normal,
+                        corners: [(outer[next].0, uv), (outer[edge].0, uv), (a, uv), (b, uv)],
+                        normal: side,
                     });
                 }
             }
         }
     }
     out
-}
-
-/// Outward normal of a side quad: perpendicular to the face normal and to
-/// the cell edge a->b, pointing away from the cell centre. The edge runs
-/// right-top -> left-top -> left-bottom -> right-bottom (counterclockwise
-/// seen from the front in a y-down model frame is clockwise in a right
-/// handed frame), so `edge x normal` points outward for that winding.
-fn side_normal(normal: [f32; 3], a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    let e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let n = [
-        e[1] * normal[2] - e[2] * normal[1],
-        e[2] * normal[0] - e[0] * normal[2],
-        e[0] * normal[1] - e[1] * normal[0],
-    ];
-    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if len == 0.0 {
-        normal
-    } else {
-        [n[0] / len, n[1] / len, n[2] / len]
-    }
 }
 
 #[cfg(test)]
@@ -185,5 +222,71 @@ mod tests {
         f.corners[2].1 = [0.0, 0.001];
         f.corners[3].1 = [0.001, 0.001];
         assert_eq!(extrude(&[f], 1.0), vec![f]);
+    }
+
+    #[test]
+    fn slab_walls_only_sample_their_own_texel() {
+        for slab in extrude(&[front()], 1.0).chunks_exact(5) {
+            let outer = &slab[0].corners;
+            let center = lerp2(outer[0].1, outer[2].1, 0.5);
+            for wall in &slab[1..] {
+                assert!(wall.corners.iter().all(|&(_, uv)| uv == center));
+            }
+        }
+    }
+
+    #[test]
+    fn slim_and_rotated_faces_keep_one_pixel_per_cell() {
+        let mut f = front();
+        f.corners[0].1[0] = 47.0 / 64.0;
+        f.corners[3].1[0] = 47.0 / 64.0;
+        for _ in 0..4 {
+            let out = extrude(&[f], 0.5);
+            assert_eq!(out.len(), 3 * 12 * 5);
+            for cap in out.iter().step_by(5) {
+                let a = cap.corners[0].1;
+                let b = cap.corners[2].1;
+                assert_eq!((a[0] - b[0]).abs(), 1.0 / 64.0);
+                assert_eq!((a[1] - b[1]).abs(), 1.0 / 64.0);
+            }
+            f.corners.rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn walls_face_out_for_either_winding() {
+        let mut f = front();
+        for _ in 0..2 {
+            let out = extrude(&[f], 1.0);
+            let center = lerp(out[0].corners[0].0, out[0].corners[2].0, 0.5);
+            for wall in &out[1..5] {
+                let (p, n) = (wall.corners[0].0, wall.normal);
+                let outward = (0..3).map(|i| (p[i] - center[i]) * n[i]).sum::<f32>();
+                assert!(outward > 0.0);
+            }
+            f.corners.reverse();
+        }
+    }
+
+    #[test]
+    fn invalid_corner_does_not_spread_across_the_sleeve() {
+        let mut f = front();
+        f.corners[3].0[1] = f32::INFINITY;
+        assert_eq!(extrude(&[f], 1.0), [f]);
+    }
+
+    #[test]
+    fn invalid_or_fractional_uvs_do_not_expand() {
+        let mut skew = front();
+        skew.corners[0].1[0] -= 1.0 / 64.0;
+        let mut fractional = front();
+        for corner in &mut fractional.corners {
+            corner.1[1] -= 0.4 / 64.0;
+        }
+        let mut flat = front();
+        flat.normal = [0.0; 3];
+        let faces = [skew, fractional, flat];
+        assert_eq!(extrude(&faces, 1.0).len(), faces.len());
+        assert_eq!(extrude(&[front()], 0.0), [front()]);
     }
 }

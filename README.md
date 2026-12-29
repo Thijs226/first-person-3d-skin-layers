@@ -8,75 +8,65 @@ Horizon's built-in 3D skin layers give it in third person.
 
 Horizon has built-in 3D skin layers (Options → Skin Customization →
 3D Skin Layers, `threeDSkinLayers`), but they only apply to the player
-model — the first-person arm stayed flat. A native fix with configurable
+model. The first-person arm stayed flat. A native fix with configurable
 depth was proposed upstream in
 [PR #30711](https://github.com/horizon-rust/horizon/pull/30711)
-(issue #30683); it was closed with the direction to do this as a mod
-instead. This mod is that route: first-person extrusion plus the same
-configurable depth (0.5 / 1.0 / 1.5 / 2.0 texels).
+(issue #30683). The upstream recommendation was to build a mod.
+This mod adds first-person extrusion with adjustable depth.
 
 Enable both the built-in option (third person, other players) and this
 mod (your first-person arm) for the full effect.
 
 ## Settings
 
-Options → Mods → First-Person 3D Skin Layers → Config:
+Options → Mods → First-Person 3D Skin Layers → Config
 
-- **First-person 3D skin layers** — on/off (default on).
-- **Slab depth** — 0.5 / 1.0 / 1.5 / 2.0 texels (default 1.0, the depth
-  the 3D Skin Layers mod uses). Match it to your built-in
-  `threeDSkinLayersDepth` if you set one.
+- **First-person 3D skin layers** is on by default.
+- **Slab depth** offers 0.5, 1.0, 1.5 and 2.0 texels. The default is 1.0.
 
 ## How it works
 
-The mod API's `render_arm` hook fires before the first-person arm is
-drawn (empty main hand, and the arms under a held map — every case
-where vanilla draws the arm), with the draw pose at the arm model's
-origin. The mod bakes the vanilla player layer
+The `render_arm` hook runs before Horizon draws an empty hand or either
+arm under a held map. Its draw pose starts at the arm model's origin.
+The mod bakes the vanilla player layer
 (`minecraft:player#main` / `minecraft:player_slim#main`), replaces the
 sleeve part's flat polygons with one slab per skin texel pushed out
 along each face's normal (`src/geometry.rs`), draws the arm with the
 local player's skin sprite (`local_player_arm_skin`), and cancels
-vanilla's flat arm. Baked arms are cached per (slim, left, depth).
+vanilla's flat arm. The mod reuses the baked arm for each hand, model
+and depth until resources reload. Each slab wall samples its own pixel
+center so a transparent neighbor cannot erase a painted edge.
 
 ## Known limits
 
+- If the arm, sleeve or texture is unavailable, the vanilla arm stays visible.
+  This can happen when another mod supplies a standalone dynamic skin that
+  Horizon cannot draw through the model-part hook.
 - The mod API exposes the arm sprite's name, not the skin's pixels, so
-  every sleeve texel gets a slab, painted or not. Transparent texels
+  every sleeve texel gets a slab, even when transparent. Transparent texels
   rely on the entity cutout render type discarding their faces, as the
   flat sleeve's transparent texels already vanish. If a skin's sleeve
   is mostly transparent, this still draws (invisible) geometry.
 - First person only, by design. Other players and third person are the
   built-in option's job.
-- The mod cannot read the built-in `threeDSkinLayers` /
-  `threeDSkinLayersDepth` options, hence its own toggle and depth.
+- The mod has its own toggle and depth. Its settings are independent of
+  the built-in third-person option.
 
-## Build / install
+## Build and install
 
-Native mod: the launcher compiles the Rust source against the Horizon
-build pinned in `horizon-mod.toml` (`[native]`). To build locally you
-need the mod tool:
-
-```sh
-cargo install --locked --path crates/cargo-horizon-mod  # from a Horizon checkout
-cargo horizon-mod build   # packs target/horizon-mod/*.hmod, fetches the SDK
-cargo horizon-mod run -- --resources /path/to/prepared/resources
-```
-
-Build status: compile-verified against the pinned SDK (Horizon nightly
-`a397caeaceaf`, 2026-12-28): `cargo horizon-mod build` produces
-`target/horizon-mod/first_person_3d_skin_layers.hmod` and the native
-library cleanly. Geometry tests pass (4 tests, command below).
-
-`cargo horizon-mod update` moves the pin to a newer Horizon build.
-Share the `.hmod`, not a compiled library. Native mods run with the
-player's rights and need the launcher's native-code trust opt-in.
-
-Geometry tests (no SDK needed):
+Use the Horizon version pinned in `horizon-mod.toml`. From the mod directory
+with Rust 1.99.1 installed, run the following commands.
 
 ```sh
-rustc --edition 2024 --test src/geometry.rs -o /tmp/geo_test && /tmp/geo_test
+cargo install --locked --git https://github.com/horizon-rust/horizon --rev a397caeaceaf33013856fcc42e439022effa5edb cargo-horizon-mod
+cargo horizon-mod build
 ```
+
+Install `target/horizon-mod/first_person_3d_skin_layers.hmod` through the
+launcher's Mods page and enable it. Horizon builds the native code on
+your machine. Only approve native code you trust.
+
+See [Testing](TESTING.md) for standalone tests and in-game checks.
 
 ## License
 

@@ -3,7 +3,7 @@
 //! layers (`threeDSkinLayers`) in first person.
 //!
 //! How: the `render_arm` hook fires before the first-person arm is drawn
-//! (empty main hand and the arms under a held map — every case where
+//! (empty main hand and the arms under a held map, every case where
 //! vanilla draws the arm), with the draw pose at the arm model's origin.
 //! The mod bakes the vanilla player layer, replaces the sleeve part's flat
 //! polygons with per-texel slabs (see `geometry`), draws the arm itself
@@ -21,29 +21,49 @@ mod geometry;
 
 use geometry::Face;
 use mod_api::{
-    ClientHost, Flow, Hooks, ModelPart, ModelPolygon, ModelVertex, Registrar,
-    RegistrationContext, RenderArmEvent, SettingSpec,
+    ClientHost, Flow, Hooks, ModelBakingCompletedEvent, ModelPart, ModelPolygon, ModelVertex,
+    Registrar, RegistrationContext, RenderArmEvent, SettingSpec,
 };
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const MOD_ID: &str = "first_person_3d_skin_layers";
+
+type ArmKey = (bool, bool, u32);
+type CachedArm = Option<Arc<ModelPart>>;
 
 #[derive(Default)]
 struct Mod {
     /// Baked, extruded arms by (slim, left, depth choice). Baked once;
     /// the player layer is read from resources on each bake, so never
     /// bake per frame.
-    arms: Mutex<HashMap<(bool, bool, u32), ModelPart>>,
+    arms: Mutex<HashMap<ArmKey, CachedArm>>,
 }
 
 impl Mod {
-    fn arm(&self, host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> Option<ModelPart> {
+    fn arm(&self, host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> CachedArm {
+        let choice = if (choice as usize) < geometry::DEPTHS.len() {
+            choice
+        } else {
+            1
+        };
         let key = (slim, left, choice);
         if let Some(arm) = self.arms.lock().unwrap().get(&key) {
-            return Some(arm.clone());
+            return arm.clone();
         }
-        let layer = if slim { "minecraft:player_slim#main" } else { "minecraft:player#main" };
+        // Remember unsupported layers as well. A missing sleeve should
+        // not cause a fresh resource read on each frame.
+        let arm = Self::bake_arm(host, slim, left, choice).map(Arc::new);
+        self.arms.lock().unwrap().insert(key, arm.clone());
+        arm
+    }
+
+    fn bake_arm(host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> Option<ModelPart> {
+        let layer = if slim {
+            "minecraft:player_slim#main"
+        } else {
+            "minecraft:player#main"
+        };
         let model = host.bake_layer(layer)?;
         let (arm_name, sleeve_name) = if left {
             ("left_arm", "left_sleeve")
@@ -59,32 +79,39 @@ impl Mod {
         arm.x_rot = 0.0;
         arm.y_rot = 0.0;
         arm.z_rot = if left { -0.1 } else { 0.1 };
-        if let Some(sleeve) = arm.get_child_mut(sleeve_name) {
-            sleeve.x = 0.0;
-            sleeve.y = 0.0;
-            sleeve.z = 0.0;
-            sleeve.x_rot = 0.0;
-            sleeve.y_rot = 0.0;
-            sleeve.z_rot = 0.0;
-            let faces: Vec<Face> = sleeve
-                .polygons
-                .iter()
-                .map(|p| Face {
-                    corners: p.vertices.map(|v| (v.pos, [v.u, v.v])),
-                    normal: p.normal,
-                })
-                .collect();
-            sleeve.polygons = geometry::extrude(&faces, geometry::depth_of(choice))
-                .into_iter()
-                .map(|f| {
-                    ModelPolygon::new(
-                        f.corners.map(|(pos, uv)| ModelVertex::new(pos, uv[0], uv[1])),
-                        f.normal,
-                    )
-                })
-                .collect();
+        // The draw call can succeed even on an empty model. Keep vanilla
+        // rendering if a custom layer lacks a usable arm or sleeve.
+        if !arm.visible || arm.skip_draw || arm.polygons.is_empty() {
+            return None;
         }
-        self.arms.lock().unwrap().insert(key, arm.clone());
+        let sleeve = arm.get_child_mut(sleeve_name)?;
+        if !sleeve.visible || sleeve.skip_draw || sleeve.polygons.is_empty() {
+            return None;
+        }
+        sleeve.x = 0.0;
+        sleeve.y = 0.0;
+        sleeve.z = 0.0;
+        sleeve.x_rot = 0.0;
+        sleeve.y_rot = 0.0;
+        sleeve.z_rot = 0.0;
+        let faces: Vec<Face> = sleeve
+            .polygons
+            .iter()
+            .map(|p| Face {
+                corners: p.vertices.map(|v| (v.pos, [v.u, v.v])),
+                normal: p.normal,
+            })
+            .collect();
+        sleeve.polygons = geometry::extrude(&faces, geometry::depth_of(choice))
+            .into_iter()
+            .map(|f| {
+                ModelPolygon::new(
+                    f.corners
+                        .map(|(pos, uv)| ModelVertex::new(pos, uv[0], uv[1])),
+                    f.normal,
+                )
+            })
+            .collect();
         Some(arm)
     }
 }
@@ -100,11 +127,17 @@ impl Hooks for Mod {
             SettingSpec::choice(
                 "depth",
                 format!("{MOD_ID}.setting.depth"),
-                geometry::DEPTHS.iter().map(|d| format!("{MOD_ID}.setting.depth.{d}")),
+                geometry::DEPTHS
+                    .iter()
+                    .map(|d| format!("{MOD_ID}.setting.depth.{d}")),
                 1,
             )
             .tooltip(format!("{MOD_ID}.setting.depth.tooltip")),
         );
+    }
+
+    fn model_baking_completed(&self, _: &mut dyn ClientHost, _: &mut ModelBakingCompletedEvent) {
+        self.arms.lock().unwrap().clear();
     }
 
     fn render_arm(&self, host: &dyn ClientHost, event: &mut RenderArmEvent<'_>) -> Flow {
