@@ -9,20 +9,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: mod
           persist-credentials: false
       - name: Run standalone tests
         working-directory: mod
-        run: rustc --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+        run: |
+          rustc --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests"
 
       # Use the same mod tool and Rust compiler as the pinned Horizon build.
       - id: sdk
         working-directory: mod
         run: |
-          python3 -c 'import tomllib; print("ref=" + tomllib.load(open("horizon-mod.toml", "rb"))["native"]["horizon"])' >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          with open("horizon-mod.toml", "rb") as manifest:
+              print("ref=" + tomllib.load(manifest)["native"]["horizon"])
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: horizon-rust/horizon
           ref: ${{ steps.sdk.outputs.ref }}
@@ -38,7 +44,7 @@ jobs:
       - name: Compile native mod and pack source
         working-directory: mod
         run: cargo horizon-mod build
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: first_person_3d_skin_layers
           path: mod/target/horizon-mod/first_person_3d_skin_layers.hmod

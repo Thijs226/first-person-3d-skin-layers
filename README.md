@@ -40,6 +40,9 @@ transparent neighbor cannot erase a painted edge.
 
 ## Known limits
 
+- If the arm, sleeve or texture is unavailable, the vanilla arm stays visible.
+  This can happen when another mod supplies a standalone dynamic skin that
+  Horizon cannot draw through the model-part hook.
 - The mod API exposes the arm sprite's name, not the skin's pixels, so
   every sleeve texel gets a slab, even when transparent. Transparent texels
   rely on the entity cutout render type discarding their faces, as the
@@ -47,8 +50,8 @@ transparent neighbor cannot erase a painted edge.
   is mostly transparent, this still draws (invisible) geometry.
 - First person only, by design. Other players and third person are the
   built-in option's job.
-- The mod cannot read the built-in `threeDSkinLayers` /
-  `threeDSkinLayersDepth` options, hence its own toggle and depth.
+- The mod has its own toggle and depth. Its settings are independent of
+  the built-in third-person option.
 
 ## Build and install
 
