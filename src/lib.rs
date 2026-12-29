@@ -29,22 +29,19 @@ use std::sync::{Arc, Mutex};
 
 const MOD_ID: &str = "first_person_3d_skin_layers";
 
+type ArmKey = (bool, bool, u32);
+type CachedArm = Option<Arc<ModelPart>>;
+
 #[derive(Default)]
 struct Mod {
     /// Baked, extruded arms by (slim, left, depth choice). Baked once;
     /// the player layer is read from resources on each bake, so never
     /// bake per frame.
-    arms: Mutex<HashMap<(bool, bool, u32), Arc<ModelPart>>>,
+    arms: Mutex<HashMap<ArmKey, CachedArm>>,
 }
 
 impl Mod {
-    fn arm(
-        &self,
-        host: &dyn ClientHost,
-        slim: bool,
-        left: bool,
-        choice: u32,
-    ) -> Option<Arc<ModelPart>> {
+    fn arm(&self, host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> CachedArm {
         let choice = if (choice as usize) < geometry::DEPTHS.len() {
             choice
         } else {
@@ -52,8 +49,16 @@ impl Mod {
         };
         let key = (slim, left, choice);
         if let Some(arm) = self.arms.lock().unwrap().get(&key) {
-            return Some(Arc::clone(arm));
+            return arm.clone();
         }
+        // Remember unsupported layers as well. A missing sleeve should
+        // not cause a fresh resource read on each frame.
+        let arm = Self::bake_arm(host, slim, left, choice).map(Arc::new);
+        self.arms.lock().unwrap().insert(key, arm.clone());
+        arm
+    }
+
+    fn bake_arm(host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> Option<ModelPart> {
         let layer = if slim {
             "minecraft:player_slim#main"
         } else {
@@ -107,8 +112,6 @@ impl Mod {
                 )
             })
             .collect();
-        let arm = Arc::new(arm);
-        self.arms.lock().unwrap().insert(key, Arc::clone(&arm));
         Some(arm)
     }
 }

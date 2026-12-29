@@ -116,7 +116,12 @@ pub fn extrude(faces: &[Face], depth: f32) -> Vec<Face> {
             out.push(*face);
             continue;
         };
-        let [a, b, c, _] = face.corners.map(|(pos, _)| pos);
+        let positions = face.corners.map(|(pos, _)| pos);
+        if !positions.iter().flatten().all(|v| v.is_finite()) {
+            out.push(*face);
+            continue;
+        }
+        let [a, b, c, _] = positions;
         let winding = dot(cross(difference(b, a), difference(c, b)), normal);
         if !winding.is_finite() || winding == 0.0 {
             out.push(*face);
@@ -261,6 +266,13 @@ mod tests {
             }
             f.corners.reverse();
         }
+    }
+
+    #[test]
+    fn invalid_corner_does_not_spread_across_the_sleeve() {
+        let mut f = front();
+        f.corners[3].0[1] = f32::INFINITY;
+        assert_eq!(extrude(&[f], 1.0), [f]);
     }
 
     #[test]

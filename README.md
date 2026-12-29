@@ -11,8 +11,8 @@ Horizon has built-in 3D skin layers (Options → Skin Customization →
 model. The first-person arm stayed flat. A native fix with configurable
 depth was proposed upstream in
 [PR #30711](https://github.com/horizon-rust/horizon/pull/30711)
-(issue #30683); it was closed with the direction to do this as a mod
-instead. This mod adds first-person extrusion with adjustable depth.
+(issue #30683). The upstream recommendation was to build a mod.
+This mod adds first-person extrusion with adjustable depth.
 
 Enable both the built-in option (third person, other players) and this
 mod (your first-person arm) for the full effect.
@@ -26,17 +26,16 @@ Options → Mods → First-Person 3D Skin Layers → Config
 
 ## How it works
 
-The mod API's `render_arm` hook fires before the first-person arm is
-drawn (empty main hand, and the arms under a held map — every case
-where vanilla draws the arm), with the draw pose at the arm model's
-origin. The mod bakes the vanilla player layer
+The `render_arm` hook runs before Horizon draws an empty hand or either
+arm under a held map. Its draw pose starts at the arm model's origin.
+The mod bakes the vanilla player layer
 (`minecraft:player#main` / `minecraft:player_slim#main`), replaces the
 sleeve part's flat polygons with one slab per skin texel pushed out
 along each face's normal (`src/geometry.rs`), draws the arm with the
 local player's skin sprite (`local_player_arm_skin`), and cancels
 vanilla's flat arm. The mod reuses the baked arm for each hand, model
-and depth until resources reload. Each slab wall samples its own pixel center so a
-transparent neighbor cannot erase a painted edge.
+and depth until resources reload. Each slab wall samples its own pixel
+center so a transparent neighbor cannot erase a painted edge.
 
 ## Known limits
 
