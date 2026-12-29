@@ -1,0 +1,45 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: mod
+          persist-credentials: false
+      - name: Run standalone tests
+        working-directory: mod
+        run: rustc --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+
+      # Use the same mod tool and Rust compiler as the pinned Horizon build.
+      - id: sdk
+        working-directory: mod
+        run: |
+          python3 -c 'import tomllib; print("ref=" + tomllib.load(open("horizon-mod.toml", "rb"))["native"]["horizon"])' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ steps.sdk.outputs.ref }}
+          path: horizon
+          persist-credentials: false
+      - name: Install the pinned mod tool
+        working-directory: horizon
+        run: |
+          version=$(cat tools/ci/rust-version)
+          rustup toolchain install "$version" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+          cargo +"$version" install --locked --debug --path crates/cargo-horizon-mod
+      - name: Compile native mod and pack source
+        working-directory: mod
+        run: cargo horizon-mod build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: first_person_3d_skin_layers
+          path: mod/target/horizon-mod/first_person_3d_skin_layers.hmod
+          if-no-files-found: error
