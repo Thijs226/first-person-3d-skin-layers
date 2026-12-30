@@ -11,14 +11,13 @@ jobs:
     env:
       LAUNCHER_URL: https://github.com/horizon-rust/horizon/releases/download/launcher%400.2.167/horizon-launcher-linux-x86_64.tar.gz
       LAUNCHER_SHA256: dd073850b86a49694444128e0bf765bb8e4ac9caa41dcc260222bc385baee267
-      HORIZON_VERSION: nightly-2026-12-29-fbf1ec3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: mod
           persist-credentials: false
 
-      - name: Download Horizon Launcher
+      - name: Download Horizon Launcher and install portable Rust
         run: |
           mkdir -p "$RUNNER_TEMP/launcher"
           curl -fsSL "$LAUNCHER_URL" -o "$RUNNER_TEMP/horizon-launcher.tar.gz"
@@ -27,20 +26,21 @@ jobs:
           launcher_bin=$(find "$RUNNER_TEMP/launcher" -type f -name 'horizon-launcher' | head -n 1)
           test -n "$launcher_bin"
           chmod +x "$launcher_bin"
-          echo "HORIZON_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
-
-      - name: Install portable Rust and run standalone geometry tests
-        working-directory: mod
-        run: |
-          "$HORIZON_LAUNCHER" rust install
+          "$launcher_bin" rust install
           rustc_bin=$(find "$HOME/.local/share/horizon-launcher/rust" -type f -path '*/bin/rustc' | head -n 1)
           test -n "$rustc_bin"
-          "$rustc_bin" --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests"
+          echo "$(dirname "$rustc_bin")" >> "$GITHUB_PATH"
+          echo "HORIZON_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
+          echo "RUSTC=$rustc_bin" >> "$GITHUB_ENV"
+
+      - name: Run standalone geometry tests
+        working-directory: mod
+        run: |
+          rustc --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests"
           "$RUNNER_TEMP/tests"
 
-      - name: Install pinned Horizon build, lock, pack .hmod, and compile native mod
+      - name: Lock native dependencies and pack .hmod
         run: |
-          "$HORIZON_LAUNCHER" install "$HORIZON_VERSION"
           "$HORIZON_LAUNCHER" native-lock mod
           python3 - <<'PY'
           import os, zipfile
@@ -66,7 +66,40 @@ jobs:
                   zf.write(os.path.join(root, rel), rel)
           print(f"Packed {out} ({os.path.getsize(out)} bytes, {len(files)} files)")
           PY
-          "$HORIZON_LAUNCHER" native-build mod --version "$HORIZON_VERSION" --trust-native-code -v
+          rm -f mod/Cargo.lock
+
+      # Validate the packed native .hmod with the pinned Horizon registry checker.
+      - id: sdk
+        working-directory: mod
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          with open("horizon-mod.toml", "rb") as manifest:
+              print("ref=" + tomllib.load(manifest)["native"]["horizon"])
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: horizon-rust/horizon
+          ref: ${{ steps.sdk.outputs.ref }}
+          path: horizon
+          persist-credentials: false
+      - name: Install pinned cargo-horizon-mod and validate .hmod
+        run: |
+          cargo install --locked --debug \
+            --path horizon/crates/cargo-horizon-mod \
+            --root "$RUNNER_TEMP/tool"
+          checker="$RUNNER_TEMP/tool/bin/cargo-horizon-mod"
+          hmod="mod/target/horizon-mod/first_person_3d_skin_layers.hmod"
+          "$checker" check "$hmod"
+          python3 - "$checker" "$hmod" <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output([sys.argv[1], "check", sys.argv[2], "--json"]))
+          assert data.get("ok") is True, data
+          report = data.get("report", {})
+          assert report.get("kind") == "native-mod", report
+          assert "warnings" not in report, report["warnings"]
+          print("Verified clean native-mod package:", report["id"], report["version"], report["sha256"])
+          PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
