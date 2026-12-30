@@ -71,6 +71,84 @@ pub fn depth_of(choice: u32) -> f32 {
     DEPTHS.get(choice as usize).copied().unwrap_or(1.0)
 }
 
+/// Extrusion offsets relative to a vanilla outer-layer quad:
+/// - `outward`: distance pushed outward along the face normal beyond the vanilla outer quad.
+/// - `inward`: distance the slab side walls extend inward along `-normal` back to the inner
+///   body surface (`0.50` for `hat`, `0.25` for body/limb outer parts) so slabs sit flush on
+///   the skin rather than floating.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartExtrusion {
+    pub outward: f32,
+    pub inward: f32,
+}
+
+/// Returns armor-safe extrusion offsets for `part_name` at `depth_scale` (`DEPTHS`: 0.5..=2.0).
+///
+/// Vanilla outer quads start at `+0.50` (`hat`) or `+0.25` (`jacket`, sleeves, pants), while
+/// worn armor sits at `+0.40` (leggings legs), `+0.50` (leggings waist), `+0.75` (worn skulls),
+/// `+0.90` (boots), and `+1.00` (helmet, chestplate). Clamping `outward` per part keeps every
+/// third-person slab strictly inside worn armor at all depth settings while anchoring walls
+/// flush to the inner body (`0.00`).
+pub fn part_extrusion(
+    part_name: &str,
+    depth_scale: f32,
+    first_person: bool,
+) -> Option<PartExtrusion> {
+    if !is_outer_part(part_name) {
+        return None;
+    }
+    let scale = if depth_scale.is_finite() && depth_scale > 0.0 {
+        depth_scale
+    } else {
+        1.0
+    };
+    if first_person {
+        // No armor is rendered on the first-person arm.
+        return Some(PartExtrusion {
+            outward: (0.25 * scale).min(0.65),
+            inward: 0.25,
+        });
+    }
+    let ext = match part_name {
+        // Head: hat is +0.50; skulls are +0.75 (max +0.25), helmets are +1.00 (max +0.50).
+        // Total thickness from head skin: 0.68 at 1.0x (max 0.72, matching tr7zw's 4 * 1.18).
+        "hat" => PartExtrusion {
+            outward: (0.18 * scale).min(0.22),
+            inward: 0.50,
+        },
+        // Arms: sleeve is +0.25; chestplate pauldrons are +1.00 (max +0.75).
+        // Total thickness from arm skin: 0.45 at 1.0x (max 0.75).
+        "left_sleeve"
+        | "left_forearm_sleeve"
+        | "left_elbow_sleeve"
+        | "right_sleeve"
+        | "right_forearm_sleeve"
+        | "right_elbow_sleeve" => PartExtrusion {
+            outward: (0.20 * scale).min(0.50),
+            inward: 0.25,
+        },
+        // Torso: jacket is +0.25; leggings belt is +0.50 (max +0.25), chestplate is +1.00.
+        // Total thickness from torso skin: 0.37 at 1.0x (max 0.43).
+        "jacket" | "chest_jacket" | "waist_jacket" => PartExtrusion {
+            outward: (0.12 * scale).min(0.18),
+            inward: 0.25,
+        },
+        // Legs: pants are +0.25; leggings are +0.40 (max +0.15), boots are +0.90.
+        // Total thickness from leg skin: 0.33 at 1.0x (max 0.35).
+        "left_pants"
+        | "left_shin_pants"
+        | "left_knee_pants"
+        | "right_pants"
+        | "right_shin_pants"
+        | "right_knee_pants" => PartExtrusion {
+            outward: (0.08 * scale).min(0.10),
+            inward: 0.25,
+        },
+        _ => return None,
+    };
+    Some(ext)
+}
+
 /// Count texels along the actual edges. A rotated quad can run along V
 /// first, and a mirrored one can run backwards. Leave custom UVs alone.
 fn texel_grid(face: &Face) -> Option<(usize, usize)> {
@@ -165,6 +243,26 @@ pub fn extrude_painted(faces: &[Face], skin_rgba: Option<&[u8]>, depth: f32) -> 
     if !depth.is_finite() || depth <= 0.0 {
         return faces.to_vec();
     }
+    extrude_painted_with_inset(faces, skin_rgba, depth, 0.0)
+}
+
+/// Extrude every face with outer caps pushed out by `outward` along the face
+/// normal and side walls anchored `inward` behind the source quad (flush to the
+/// inner body surface).
+pub fn extrude_painted_with_inset(
+    faces: &[Face],
+    skin_rgba: Option<&[u8]>,
+    outward: f32,
+    inward: f32,
+) -> Vec<Face> {
+    let inset = if inward.is_finite() && inward > 0.0 {
+        inward
+    } else {
+        0.0
+    };
+    if !outward.is_finite() || outward < 0.0 || outward + inset <= 0.0 {
+        return faces.to_vec();
+    }
     let skin = skin_rgba.filter(|buf| buf.len() >= SKIN_SIZE * SKIN_SIZE * 4);
     let mut out = Vec::new();
     for face in faces {
@@ -183,7 +281,7 @@ pub fn extrude_painted(faces: &[Face], skin_rgba: Option<&[u8]>, depth: f32) -> 
             out.push(*face);
             continue;
         }
-        let outward = normal.map(|v| v * winding.signum());
+        let outward_n = normal.map(|v| v * winding.signum());
         let is_painted = |col: isize, row: isize| -> bool {
             if col < 0 || row < 0 || col >= cols as isize || row >= rows as isize {
                 return false;
@@ -217,7 +315,7 @@ pub fn extrude_painted(faces: &[Face], skin_rgba: Option<&[u8]>, depth: f32) -> 
                     at(face, cols, rows, col + 1, row + 1),
                 ];
                 let outer: [([f32; 3], [f32; 2]); 4] =
-                    cell.map(|(pos, uv)| (pushed(pos, normal, depth), uv));
+                    cell.map(|(pos, uv)| (pushed(pos, normal, outward), uv));
                 out.push(Face {
                     corners: outer,
                     normal,
@@ -230,9 +328,9 @@ pub fn extrude_painted(faces: &[Face], skin_rgba: Option<&[u8]>, depth: f32) -> 
                         continue;
                     }
                     let next = (edge + 1) % 4;
-                    let a = cell[edge].0;
-                    let b = cell[next].0;
-                    let Some(side) = unit(cross(difference(b, a), outward)) else {
+                    let a = pushed(cell[edge].0, normal, -inset);
+                    let b = pushed(cell[next].0, normal, -inset);
+                    let Some(side) = unit(cross(difference(b, a), outward_n)) else {
                         continue;
                     };
                     out.push(Face {
@@ -439,5 +537,59 @@ mod tests {
         assert!(is_arm_sleeve("right_sleeve", false));
         assert!(is_arm_sleeve("right_forearm_sleeve", false));
         assert!(!is_arm_sleeve("left_sleeve", false));
+    }
+
+    #[test]
+    fn inset_anchors_side_walls_flush_to_inner_body_and_winds_outward() {
+        let mut skin = blank_skin();
+        paint(&mut skin, 44, 36, 255);
+        let out = extrude_painted_with_inset(&[front()], Some(&skin), 0.20, 0.25);
+        assert_eq!(out.len(), 5);
+        let cap = out[0];
+        for (pos, _) in cap.corners {
+            assert!((pos[2] - (-2.45)).abs() < 1e-5, "cap z={}", pos[2]);
+        }
+        let center = lerp(cap.corners[0].0, cap.corners[2].0, 0.5);
+        for wall in &out[1..5] {
+            // Outer edge sits at -2.45 and inner edge reaches -2.00 (flush with inner arm).
+            assert!((wall.corners[0].0[2] - (-2.45)).abs() < 1e-5);
+            assert!((wall.corners[1].0[2] - (-2.45)).abs() < 1e-5);
+            assert!((wall.corners[2].0[2] - (-2.00)).abs() < 1e-5);
+            assert!((wall.corners[3].0[2] - (-2.00)).abs() < 1e-5);
+            let (p, n) = (wall.corners[0].0, wall.normal);
+            let outward = (0..3).map(|i| (p[i] - center[i]) * n[i]).sum::<f32>();
+            assert!(outward > 0.0);
+        }
+    }
+
+    #[test]
+    fn third_person_parts_stay_strictly_inside_armor_at_all_depths() {
+        for part in OUTER_PARTS {
+            for &scale in &DEPTHS {
+                let ext = part_extrusion(part, scale, false).expect(part);
+                let total = ext.inward + ext.outward;
+                if part == "hat" {
+                    assert!(total < 0.75, "{part} at {scale} exceeds skull envelope: {total}");
+                    assert!(total < 1.00, "{part} at {scale} exceeds helmet envelope: {total}");
+                } else if part.contains("sleeve") {
+                    assert!(
+                        total < 1.00,
+                        "{part} at {scale} exceeds chestplate envelope: {total}"
+                    );
+                } else if part.contains("jacket") {
+                    assert!(
+                        total < 0.50,
+                        "{part} at {scale} exceeds leggings waist envelope: {total}"
+                    );
+                } else if part.contains("pants") {
+                    assert!(
+                        total < 0.40,
+                        "{part} at {scale} exceeds leggings leg envelope: {total}"
+                    );
+                }
+            }
+        }
+        assert!(part_extrusion("head", 1.0, false).is_none());
+        assert!(part_extrusion("right_arm", 1.0, true).is_none());
     }
 }

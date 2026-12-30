@@ -1,6 +1,6 @@
 id = "first_person_3d_skin_layers"
 name = "3D Skin Layers"
-version = "0.2.0"
+version = "0.2.1"
 description = "Independent 3D skin layers for Horizon: extrudes painted outer skin layers in third person and on your first-person arm, with toggles in Skin Customization."
 authors = ["Thijs226"]
 license = "LGPL-3.0-or-later"

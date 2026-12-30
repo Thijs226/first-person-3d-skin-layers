@@ -8,5 +8,5 @@
   "first_person_3d_skin_layers.setting.depth.1": "1.0",
   "first_person_3d_skin_layers.setting.depth.1.5": "1.5",
   "first_person_3d_skin_layers.setting.depth.2": "2.0",
-  "first_person_3d_skin_layers.setting.depth.tooltip": "How far each painted outer-layer texel is pushed out, in texels."
+  "first_person_3d_skin_layers.setting.depth.tooltip": "Scale factor for 3D outer-layer slab thickness (clamped inside worn armor in third person)."
 }

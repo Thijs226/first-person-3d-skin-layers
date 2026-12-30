@@ -104,15 +104,20 @@ fn faces_to_polygons(faces: Vec<Face>) -> Vec<Polygon> {
         .collect()
 }
 
-fn extrude_player_tree(part: &mut Part, rgba: Option<&[u8]>, depth: f32) -> bool {
+fn extrude_player_tree(part: &mut Part, rgba: Option<&[u8]>, depth_scale: f32) -> bool {
     let mut changed = false;
-    if geometry::is_outer_part(&part.name) {
+    if let Some(ext) = geometry::part_extrusion(&part.name, depth_scale, false) {
         let faces = polygons_to_faces(&part.polygons);
-        part.polygons = faces_to_polygons(geometry::extrude_painted(&faces, rgba, depth));
+        part.polygons = faces_to_polygons(geometry::extrude_painted_with_inset(
+            &faces,
+            rgba,
+            ext.outward,
+            ext.inward,
+        ));
         changed = true;
     }
     for child in &mut part.children {
-        changed |= extrude_player_tree(child, rgba, depth);
+        changed |= extrude_player_tree(child, rgba, depth_scale);
     }
     changed
 }
@@ -122,18 +127,23 @@ fn extrude_arm_tree(
     left: bool,
     show_sleeve: bool,
     rgba: Option<&[u8]>,
-    depth: f32,
+    depth_scale: f32,
 ) {
     if geometry::is_arm_sleeve(&part.name, left) {
         if !show_sleeve {
             part.polygons.clear();
-        } else {
+        } else if let Some(ext) = geometry::part_extrusion(&part.name, depth_scale, true) {
             let faces = polygons_to_faces(&part.polygons);
-            part.polygons = faces_to_polygons(geometry::extrude_painted(&faces, rgba, depth));
+            part.polygons = faces_to_polygons(geometry::extrude_painted_with_inset(
+                &faces,
+                rgba,
+                ext.outward,
+                ext.inward,
+            ));
         }
     }
     for child in &mut part.children {
-        extrude_arm_tree(child, left, show_sleeve, rgba, depth);
+        extrude_arm_tree(child, left, show_sleeve, rgba, depth_scale);
     }
 }
 

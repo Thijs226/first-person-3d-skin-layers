@@ -14,6 +14,10 @@ person.
 - **Pixel-aware extrusion**: only painted texels (`alpha > 8`) emit 3D
   slabs, keeping transparent gaps open and omitting hidden internal walls
   between adjacent painted pixels.
+- **Armor-compatible sizing**: 3D slab walls anchor flush to the inner
+  body surface and stay strictly inside helmets, chestplates, leggings,
+  boots, and worn heads across all depth settings without clipping
+  through armor.
 - **First-person 3D arm sleeve**: extrudes your empty main hand and both
   arms holding a map while preserving the vanilla arm pivot, pose, and
   Skin Customization sleeve toggles.
