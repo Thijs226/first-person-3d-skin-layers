@@ -1,72 +1,94 @@
-# First-Person 3D Skin Layers
+# 3D Skin Layers (Independent & First-Person)
 
-A Horizon client mod that extrudes the first-person arm's sleeve texels
-into 3D slabs, so your sleeve has the same depth in first person that
-Horizon's built-in 3D skin layers give it in third person.
+An independent Horizon client mod that extrudes painted outer skin layer
+texels into 3D pixel slabs — for all player models in third person (other
+players, F5 view, and inventory preview) **and** for your arm in first
+person.
 
-## Why a mod?
+## Features
 
-Horizon has built-in 3D skin layers (Options → Skin Customization →
-3D Skin Layers, `threeDSkinLayers`), but they only apply to the player
-model. The first-person arm stayed flat. A native fix with configurable
-depth was proposed upstream in
-[PR #30711](https://github.com/horizon-rust/horizon/pull/30711)
-(issue #30683). The upstream recommendation was to build a mod.
-This mod adds first-person extrusion with adjustable depth.
-
-Enable both the built-in option (third person, other players) and this
-mod (your first-person arm) for the full effect.
+- **Independent 3D skin layers**: handles outer-layer extrusion (hat,
+  jacket, sleeves, pants, and split-limb bend overlays) itself using
+  64×64 RGBA pixel alpha data, working across downloaded skins, offline
+  launcher skins, vanilla default skins, and resource-pack skins.
+- **Pixel-aware extrusion**: only painted texels (`alpha > 8`) emit 3D
+  slabs, keeping transparent gaps open and omitting hidden internal walls
+  between adjacent painted pixels.
+- **First-person 3D arm sleeve**: extrudes your empty main hand and both
+  arms holding a map while preserving the vanilla arm pivot, pose, and
+  Skin Customization sleeve toggles.
 
 ## Settings
 
-Options → Mods → First-Person 3D Skin Layers → Config
+### Options → Skin Customization
 
-- **First-person 3D skin layers** is on by default.
-- **Slab depth** offers 0.5, 1.0, 1.5 and 2.0 texels. The default is 1.0.
+Two settings are added directly inside **Options → Skin Customization**:
+
+1. **3D Skin Layers** (`ON` by default) — turns 3D outer skin layers on
+   or off for all player models and previews.
+2. **3D First-Person** (`ON` by default) — shows 3D skin layers on your
+   arm in first person. Requires **3D Skin Layers** to be turned **ON**
+   (automatically disabled and greyed out when **3D Skin Layers** is
+   `OFF`).
+
+### Options → Mods → 3D Skin Layers → Config
+
+The same two toggles plus configurable slab depth are also available
+under the mod's config page:
+
+- **3D Skin Layers** (`ON` / `OFF`)
+- **3D First-Person** (shown when **3D Skin Layers** is `ON`)
+- **Slab depth**: `0.5`, `1.0` (default), `1.5`, or `2.0` texels (shown
+  when **3D Skin Layers** is `ON`).
 
 ## How it works
 
-The `render_arm` hook runs before Horizon draws an empty hand or either
-arm under a held map. Its draw pose starts at the arm model's origin.
-The mod bakes the vanilla player layer
-(`minecraft:player#main` / `minecraft:player_slim#main`), replaces the
-sleeve part's flat polygons with one slab per skin texel pushed out
-along each face's normal (`src/geometry.rs`), draws the arm with the
-local player's skin sprite (`local_player_arm_skin`), and cancels
-vanilla's flat arm. The mod reuses the baked arm for each hand, model
-and depth until resources reload. Each slab wall samples its own pixel
-center so a transparent neighbor cannot erase a painted edge.
+The mod combines `mod_api` settings registration (`src/lib.rs`) with
+pure, standalone extrusion geometry (`src/geometry.rs`) and four Horizon
+native-route mixins (`src/runtime.rs`, `src/mixins/`):
 
-## Known limits
-
-- If the arm, sleeve or texture is unavailable, the vanilla arm stays visible.
-  This can happen when another mod supplies a standalone dynamic skin that
-  Horizon cannot draw through the model-part hook.
-- The mod API exposes the arm sprite's name, not the skin's pixels, so
-  every sleeve texel gets a slab, even when transparent. Transparent texels
-  rely on the entity cutout render type discarding their faces, as the
-  flat sleeve's transparent texels already vanish. If a skin's sleeve
-  is mostly transparent, this still draws (invisible) geometry.
-- First person only, by design. Other players and third person are the
-  built-in option's job.
-- The mod has its own toggle and depth. Its settings are independent of
-  the built-in third-person option.
+- `skin_3d_model_body` — builds and caches pixel-accurate extruded 3D
+  outer layers for players and previews independently of Horizon's
+  built-in `threeDSkinLayers` toggle, including default/resource-pack
+  skins read from `HudAtlas`.
+- `first_person_arm` — renders the extruded first-person arm sleeve when
+  both **3D Skin Layers** and **3D First-Person** are enabled, respecting
+  vanilla's `Left Sleeve` / `Right Sleeve` visibility toggles and
+  preserving `RenderArmEvent` compatibility.
+- `draw_options` & `options_mouse` — place and handle the **3D Skin
+  Layers** and **3D First-Person** toggles directly in **Options → Skin
+  Customization**, persisted in the mod's own settings.
 
 ## Build and install
 
-Use the Horizon version pinned in `horizon-mod.toml`. From the mod directory
-with Rust 1.99.1 installed, run the following commands.
+### Install a pre-packed `.hmod`
+
+1. Download `first_person_3d_skin_layers.hmod` from GitHub Releases (or
+   the CI workflow artifact).
+2. Install it through Horizon Launcher's **Mods** page, or copy it into
+   `<horizon-instance>/horizon-native-mods/first_person_3d_skin_layers.hmod`
+   and enable `mod.first_person_3d_skin_layers:true` in
+   `horizon-mods.txt`.
+3. Rebuild native mods in Horizon Launcher (or run
+   `horizon-launcher native-build --trust-native-code`).
+
+### Build from source
+
+Because this mod uses Horizon native-route mixins (`[[native.mixin]]`),
+compile it with **Horizon Launcher** against the pinned Horizon version
+in `horizon-mod.toml`:
 
 ```sh
-cargo install --locked --git https://github.com/horizon-rust/horizon --rev a397caeaceaf33013856fcc42e439022effa5edb cargo-horizon-mod
-cargo horizon-mod build
+horizon-launcher rust install
+horizon-launcher native-lock .
+horizon-launcher native-build . --trust-native-code -v
 ```
 
-Install `target/horizon-mod/first_person_3d_skin_layers.hmod` through the
-launcher's Mods page and enable it. Horizon builds the native code on
-your machine. Only approve native code you trust.
+Horizon compiles native code on your machine; only approve native code
+you trust.
 
-See [Testing](TESTING.md) for standalone tests and in-game checks.
+See [TESTING.md](TESTING.md) for standalone geometry tests and in-game
+verification steps.
 
 ## License
 

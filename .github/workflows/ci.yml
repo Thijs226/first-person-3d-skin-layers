@@ -8,42 +8,66 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      LAUNCHER_URL: https://github.com/horizon-rust/horizon/releases/download/launcher%400.2.167/horizon-launcher-linux-x86_64.tar.gz
+      LAUNCHER_SHA256: dd073850b86a49694444128e0bf765bb8e4ac9caa41dcc260222bc385baee267
+      HORIZON_VERSION: nightly-2026-12-29-fbf1ec3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: mod
           persist-credentials: false
-      - name: Run standalone tests
+
+      - name: Download Horizon Launcher
+        run: |
+          mkdir -p "$RUNNER_TEMP/launcher"
+          curl -fsSL "$LAUNCHER_URL" -o "$RUNNER_TEMP/horizon-launcher.tar.gz"
+          echo "$LAUNCHER_SHA256  $RUNNER_TEMP/horizon-launcher.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/horizon-launcher.tar.gz" -C "$RUNNER_TEMP/launcher"
+          launcher_bin=$(find "$RUNNER_TEMP/launcher" -type f -name 'horizon-launcher' | head -n 1)
+          test -n "$launcher_bin"
+          chmod +x "$launcher_bin"
+          echo "HORIZON_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
+
+      - name: Install portable Rust and run standalone geometry tests
         working-directory: mod
         run: |
-          rustc --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests"
+          "$HORIZON_LAUNCHER" rust install
+          rustc_bin=$(find "$HOME/.local/share/horizon-launcher/rust" -type f -path '*/bin/rustc' | head -n 1)
+          test -n "$rustc_bin"
+          "$rustc_bin" --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests"
           "$RUNNER_TEMP/tests"
 
-      # Use the same mod tool and Rust compiler as the pinned Horizon build.
-      - id: sdk
-        working-directory: mod
+      - name: Install pinned Horizon build, lock, pack .hmod, and compile native mod
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import tomllib
-          with open("horizon-mod.toml", "rb") as manifest:
-              print("ref=" + tomllib.load(manifest)["native"]["horizon"])
+          "$HORIZON_LAUNCHER" install "$HORIZON_VERSION"
+          "$HORIZON_LAUNCHER" native-lock mod
+          python3 - <<'PY'
+          import os, zipfile
+
+          root = "mod"
+          out = os.path.join(root, "target", "horizon-mod", "first_person_3d_skin_layers.hmod")
+          os.makedirs(os.path.dirname(out), exist_ok=True)
+          files = [
+              "horizon-mod.toml",
+              "Cargo.toml",
+              "Cargo.lock",
+              "LICENSE",
+              "README.md",
+              "icon.png",
+          ]
+          for folder in ("assets", "src"):
+              for dirpath, _, filenames in os.walk(os.path.join(root, folder)):
+                  for name in sorted(filenames):
+                      rel = os.path.relpath(os.path.join(dirpath, name), root)
+                      files.append(rel)
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel in files:
+                  zf.write(os.path.join(root, rel), rel)
+          print(f"Packed {out} ({os.path.getsize(out)} bytes, {len(files)} files)")
           PY
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: horizon-rust/horizon
-          ref: ${{ steps.sdk.outputs.ref }}
-          path: horizon
-          persist-credentials: false
-      - name: Install the pinned mod tool
-        working-directory: horizon
-        run: |
-          version=$(cat tools/ci/rust-version)
-          rustup toolchain install "$version" --profile minimal
-          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
-          cargo +"$version" install --locked --debug --path crates/cargo-horizon-mod
-      - name: Compile native mod and pack source
-        working-directory: mod
-        run: cargo horizon-mod build
+          "$HORIZON_LAUNCHER" native-build mod --version "$HORIZON_VERSION" --trust-native-code -v
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: first_person_3d_skin_layers

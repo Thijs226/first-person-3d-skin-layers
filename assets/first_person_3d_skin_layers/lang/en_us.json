@@ -1,1 +1,12 @@
-{"first_person_3d_skin_layers.setting.depth":"Slab depth","first_person_3d_skin_layers.setting.depth.0.5":"0.5","first_person_3d_skin_layers.setting.depth.1":"1.0","first_person_3d_skin_layers.setting.depth.1.5":"1.5","first_person_3d_skin_layers.setting.depth.2":"2.0","first_person_3d_skin_layers.setting.depth.tooltip":"How far each sleeve texel is pushed out, in texels. Matches the built-in threeDSkinLayersDepth values.","first_person_3d_skin_layers.setting.enabled":"First-person 3D skin layers","first_person_3d_skin_layers.setting.enabled.tooltip":"Draw the first-person arm's sleeve as extruded 3D slabs. Pair with Options > Skin Customization > 3D Skin Layers for third person."}
+{
+  "first_person_3d_skin_layers.setting.enabled": "3D Skin Layers",
+  "first_person_3d_skin_layers.setting.enabled.tooltip": "Extrude outer skin layers (hat, jacket, sleeves, pants) into 3D pixel slabs.",
+  "first_person_3d_skin_layers.setting.first_person": "3D First-Person",
+  "first_person_3d_skin_layers.setting.first_person.tooltip": "Show 3D skin layers on your arm in first person. Requires 3D Skin Layers to be ON.",
+  "first_person_3d_skin_layers.setting.depth": "Slab depth",
+  "first_person_3d_skin_layers.setting.depth.0.5": "0.5",
+  "first_person_3d_skin_layers.setting.depth.1": "1.0",
+  "first_person_3d_skin_layers.setting.depth.1.5": "1.5",
+  "first_person_3d_skin_layers.setting.depth.2": "2.0",
+  "first_person_3d_skin_layers.setting.depth.tooltip": "How far each painted outer-layer texel is pushed out, in texels."
+}

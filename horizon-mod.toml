@@ -1,13 +1,74 @@
 id = "first_person_3d_skin_layers"
-name = "First-Person 3D Skin Layers"
-version = "0.1.0"
-description = "Extrudes the first-person arm's sleeve into 3D slabs, matching Horizon's built-in 3D skin layers in first person."
+name = "3D Skin Layers"
+version = "0.2.0"
+description = "Independent 3D skin layers for Horizon: extrudes painted outer skin layers in third person and on your first-person arm, with toggles in Skin Customization."
 authors = ["Thijs226"]
+license = "LGPL-3.0-or-later"
 api = "0.2"
 side = "client"
 capabilities = ["registries"]
 
 [native]
 game = "26.4.1"
-horizon = "a397caeaceaf33013856fcc42e439022effa5edb"
+horizon = "fbf1ec3bd1fa6b7749fb4e9c66f58f94a2e6c5b6"
 mixins = "4b21053b491513f3991272cca1898e39889de06c"
+
+[[native.module]]
+id = "runtime"
+file = "crates/horizon-client/src/game/interface/options.rs"
+name = "fp3d_runtime"
+source = "src/runtime.rs"
+visibility = "pub(crate)"
+
+[[native.mixin]]
+id = "skin_3d_model"
+target = "horizon_client::game::remote::skins::Game<'_>::skin_3d_model_body"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/skin_3d_model.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "&*self" },
+    { name = "kind", ty = "&std::sync::Arc<horizon_client::mobs::MobType>", value = "kind" },
+    { name = "skin", ty = "&str", value = "skin" },
+    { name = "slim", ty = "bool", value = "slim" },
+]
+
+[[native.mixin]]
+id = "first_person_arm"
+target = "horizon_client::game::frame_geometry::Game<'_>::first_person_arm"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/first_person_arm.rs"
+bindings = [
+    { name = "game", ty = "&Game<'_>", value = "&*self" },
+    { name = "left", ty = "bool", value = "left" },
+    { name = "m", ty = "glam::Mat4", value = "m" },
+    { name = "light", ty = "u32", value = "light" },
+    { name = "partial", ty = "f32", value = "partial" },
+    { name = "out", ty = "&mut Vec<Vertex>", value = "&mut *out" },
+]
+
+[[native.mixin]]
+id = "draw_options"
+target = "horizon_client::game::options::Game<'_>::draw_options"
+kind = "BEFORE_CALL"
+selector = "self.show_calibration"
+ordinal = 0
+require = 1
+helper = "src/mixins/draw_options.rs"
+bindings = [
+    { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+    { name = "batch", ty = "&mut HudBatch", value = "&mut *batch" },
+]
+
+[[native.mixin]]
+id = "options_mouse"
+target = "horizon_client::game::options::Game<'_>::options_mouse"
+kind = "HEAD"
+cancellable = true
+helper = "src/mixins/options_mouse.rs"
+bindings = [
+    { name = "game", ty = "&mut Game<'_>", value = "&mut *self" },
+    { name = "pressed", ty = "bool", value = "pressed" },
+    { name = "right", ty = "bool", value = "right" },
+]

@@ -1,120 +1,128 @@
-//! First-Person 3D Skin Layers: extrudes the first-person arm's sleeve
-//! texels into slabs, matching Horizon's built-in third-person 3D skin
-//! layers (`threeDSkinLayers`) in first person.
+//! Independent 3D Skin Layers mod for Horizon: extrudes painted outer skin
+//! layer texels into 3D slabs for both third-person player models (all players,
+//! F5, and inventory preview) and your first-person arm.
 //!
-//! How: the `render_arm` hook fires before the first-person arm is drawn
-//! (empty main hand and the arms under a held map, every case where
-//! vanilla draws the arm), with the draw pose at the arm model's origin.
-//! The mod bakes the vanilla player layer, replaces the sleeve part's flat
-//! polygons with per-texel slabs (see `geometry`), draws the arm itself
-//! with the local player's skin sprite, and cancels vanilla's flat arm.
+//! Two toggles are placed directly inside Options > Skin Customization:
+//! 1. **3D Skin Layers** (`enabled`) — turns 3D outer skin layers on or off.
+//! 2. **3D First-Person** (`first_person`) — requires 3D Skin Layers to be on
+//!    and extrudes your arm's sleeve in first person.
 //!
-//! Known limits, honestly:
-//! - The mod API gives the arm sprite's name, not the skin's pixels, so
-//!   every texel gets a slab; transparent texels rely on the entity
-//!   cutout render type discarding their faces.
-//! - This only covers first person. Third person is the built-in
-//!   `threeDSkinLayers` option; enable both for the full effect. The mod
-//!   cannot read that option, so it has its own toggle and depth setting
-//!   (Options > Mods), mirroring `threeDSkinLayersDepth`'s values.
-mod geometry;
+//! Slab depth (0.5, 1.0, 1.5, 2.0 texels) and the same toggles are also
+//! available under Options > Mods > 3D Skin Layers > Config.
 
-use geometry::Face;
+pub mod geometry;
+
 use mod_api::{
-    ClientHost, Flow, Hooks, ModelBakingCompletedEvent, ModelPart, ModelPolygon, ModelVertex,
-    Registrar, RegistrationContext, RenderArmEvent, SettingSpec,
+    ClientHost, Hooks, ModelBakingCompletedEvent, Registrar, RegistrationContext,
+    SettingChangedEvent, SettingSpec, SettingValue,
 };
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-const MOD_ID: &str = "first_person_3d_skin_layers";
+pub const MOD_ID: &str = "first_person_3d_skin_layers";
 
-type ArmKey = (bool, bool, u32);
-type CachedArm = Option<Arc<ModelPart>>;
+static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static FIRST_PERSON: AtomicBool = AtomicBool::new(true);
+static DEPTH_CHOICE: AtomicU32 = AtomicU32::new(1);
+static EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub fn is_initialized() -> bool {
+    INITIALIZED.load(Ordering::Acquire)
+}
+
+pub fn init_settings(enabled: bool, first_person: bool, depth_choice: u32) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+    FIRST_PERSON.store(first_person, Ordering::Relaxed);
+    let clamped = if (depth_choice as usize) < geometry::DEPTHS.len() {
+        depth_choice
+    } else {
+        1
+    };
+    DEPTH_CHOICE.store(clamped, Ordering::Relaxed);
+    INITIALIZED.store(true, Ordering::Release);
+    bump_epoch();
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn raw_first_person() -> bool {
+    FIRST_PERSON.load(Ordering::Relaxed)
+}
+
+/// First-person 3D skin layers require 3D skin layers to be turned on.
+pub fn first_person_enabled() -> bool {
+    enabled() && raw_first_person()
+}
+
+pub fn depth_choice() -> u32 {
+    DEPTH_CHOICE.load(Ordering::Relaxed)
+}
+
+pub fn depth() -> f32 {
+    geometry::depth_of(depth_choice())
+}
+
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Acquire)
+}
+
+pub fn bump_epoch() {
+    EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+    INITIALIZED.store(true, Ordering::Release);
+    bump_epoch();
+}
+
+pub fn set_first_person(on: bool) {
+    FIRST_PERSON.store(on, Ordering::Relaxed);
+    INITIALIZED.store(true, Ordering::Release);
+    bump_epoch();
+}
+
+pub fn set_depth_choice(choice: u32) {
+    let clamped = if (choice as usize) < geometry::DEPTHS.len() {
+        choice
+    } else {
+        1
+    };
+    DEPTH_CHOICE.store(clamped, Ordering::Relaxed);
+    INITIALIZED.store(true, Ordering::Release);
+    bump_epoch();
+}
+
+pub fn parse_bool_setting(raw: Option<&str>, default: bool) -> bool {
+    match raw.map(str::trim) {
+        Some("true" | "1" | "on") => true,
+        Some("false" | "0" | "off") => false,
+        _ => default,
+    }
+}
+
+pub fn parse_depth_choice(raw: Option<&str>) -> u32 {
+    let Some(text) = raw.map(str::trim) else {
+        return 1;
+    };
+    if let Ok(index) = text.parse::<u32>()
+        && (index as usize) < geometry::DEPTHS.len()
+    {
+        return index;
+    }
+    for (idx, d) in geometry::DEPTHS.iter().enumerate() {
+        let key = format!("{MOD_ID}.setting.depth.{d}");
+        if text == key || text == d.to_string() || text == format!("{d:.1}") {
+            return idx as u32;
+        }
+    }
+    1
+}
 
 #[derive(Default)]
-struct Mod {
-    /// Baked, extruded arms by (slim, left, depth choice). Baked once;
-    /// the player layer is read from resources on each bake, so never
-    /// bake per frame.
-    arms: Mutex<HashMap<ArmKey, CachedArm>>,
-}
-
-impl Mod {
-    fn arm(&self, host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> CachedArm {
-        let choice = if (choice as usize) < geometry::DEPTHS.len() {
-            choice
-        } else {
-            1
-        };
-        let key = (slim, left, choice);
-        if let Some(arm) = self.arms.lock().unwrap().get(&key) {
-            return arm.clone();
-        }
-        // Remember unsupported layers as well. A missing sleeve should
-        // not cause a fresh resource read on each frame.
-        let arm = Self::bake_arm(host, slim, left, choice).map(Arc::new);
-        self.arms.lock().unwrap().insert(key, arm.clone());
-        arm
-    }
-
-    fn bake_arm(host: &dyn ClientHost, slim: bool, left: bool, choice: u32) -> Option<ModelPart> {
-        let layer = if slim {
-            "minecraft:player_slim#main"
-        } else {
-            "minecraft:player#main"
-        };
-        let model = host.bake_layer(layer)?;
-        let (arm_name, sleeve_name) = if left {
-            ("left_arm", "left_sleeve")
-        } else {
-            ("right_arm", "right_sleeve")
-        };
-        let mut arm = model.get_child(arm_name)?.clone();
-        // The draw pose is already at the arm model's origin, posed as
-        // vanilla's arm; only the rest-pose outward turn remains.
-        arm.x = 0.0;
-        arm.y = 0.0;
-        arm.z = 0.0;
-        arm.x_rot = 0.0;
-        arm.y_rot = 0.0;
-        arm.z_rot = if left { -0.1 } else { 0.1 };
-        // The draw call can succeed even on an empty model. Keep vanilla
-        // rendering if a custom layer lacks a usable arm or sleeve.
-        if !arm.visible || arm.skip_draw || arm.polygons.is_empty() {
-            return None;
-        }
-        let sleeve = arm.get_child_mut(sleeve_name)?;
-        if !sleeve.visible || sleeve.skip_draw || sleeve.polygons.is_empty() {
-            return None;
-        }
-        sleeve.x = 0.0;
-        sleeve.y = 0.0;
-        sleeve.z = 0.0;
-        sleeve.x_rot = 0.0;
-        sleeve.y_rot = 0.0;
-        sleeve.z_rot = 0.0;
-        let faces: Vec<Face> = sleeve
-            .polygons
-            .iter()
-            .map(|p| Face {
-                corners: p.vertices.map(|v| (v.pos, [v.u, v.v])),
-                normal: p.normal,
-            })
-            .collect();
-        sleeve.polygons = geometry::extrude(&faces, geometry::depth_of(choice))
-            .into_iter()
-            .map(|f| {
-                ModelPolygon::new(
-                    f.corners
-                        .map(|(pos, uv)| ModelVertex::new(pos, uv[0], uv[1])),
-                    f.normal,
-                )
-            })
-            .collect();
-        Some(arm)
-    }
-}
+struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
@@ -122,6 +130,14 @@ impl Hooks for Mod {
         let _ = registrar.register_setting(
             SettingSpec::toggle("enabled", format!("{MOD_ID}.setting.enabled"), true)
                 .tooltip(format!("{MOD_ID}.setting.enabled.tooltip")),
+        );
+        let _ = registrar.register_setting(
+            SettingSpec::toggle(
+                "first_person",
+                format!("{MOD_ID}.setting.first_person"),
+                true,
+            )
+            .tooltip(format!("{MOD_ID}.setting.first_person.tooltip")),
         );
         let _ = registrar.register_setting(
             SettingSpec::choice(
@@ -134,27 +150,23 @@ impl Hooks for Mod {
             )
             .tooltip(format!("{MOD_ID}.setting.depth.tooltip")),
         );
+        let _ = registrar.show_setting_when_choice(
+            "first_person",
+            "enabled",
+            SettingValue::Toggle(true),
+        );
+        let _ =
+            registrar.show_setting_when_choice("depth", "enabled", SettingValue::Toggle(true));
+    }
+
+    fn setting_changed(&self, host: &mut dyn ClientHost, _: &mut SettingChangedEvent<'_>) {
+        let enabled = host.setting_bool("enabled").unwrap_or(true);
+        let first_person = host.setting_bool("first_person").unwrap_or(true);
+        let depth = host.setting_choice("depth").unwrap_or(1);
+        init_settings(enabled, first_person, depth);
     }
 
     fn model_baking_completed(&self, _: &mut dyn ClientHost, _: &mut ModelBakingCompletedEvent) {
-        self.arms.lock().unwrap().clear();
-    }
-
-    fn render_arm(&self, host: &dyn ClientHost, event: &mut RenderArmEvent<'_>) -> Flow {
-        if !host.setting_bool("enabled").unwrap_or(true) {
-            return Flow::Continue;
-        }
-        let Some((sprite, slim)) = host.local_player_arm_skin() else {
-            return Flow::Continue;
-        };
-        let choice = host.setting_choice("depth").unwrap_or(1);
-        let Some(arm) = self.arm(host, slim, event.left, choice) else {
-            return Flow::Continue;
-        };
-        if event.draw.model_part(&arm, sprite, 0xFFFFFF) {
-            Flow::Cancel
-        } else {
-            Flow::Continue
-        }
+        bump_epoch();
     }
 }

@@ -1,19 +1,61 @@
-//! Pure extrusion geometry: turn each face of a sleeve box into one slab
-//! per skin texel, pushed out along the face normal.
+//! Pure extrusion geometry: turn each face of a player outer-layer box into
+//! one 3D slab per painted skin texel, pushed out along the face normal.
 //!
-//! This module has no mod-API dependency so it can be unit-tested with a
-//! plain `rustc --test`. The hook in `lib.rs` feeds it the baked sleeve
-//! part's polygons and turns the result back into model polygons.
-//!
-//! The mod cannot read the skin's pixels through the mod API (it only gets
-//! the arm sprite's name), so every texel gets a slab, painted or not.
-//! Transparent texels rely on the entity cutout render type discarding
-//! their faces, the same way the flat sleeve's transparent texels vanish.
+//! This module has no mod-API or engine dependency so it can be unit-tested
+//! with a plain `rustc --edition 2024 --test src/geometry.rs`.
+
+/// Standard Minecraft player skin edge size in texels.
+pub const SKIN_SIZE: usize = 64;
+
+/// Texels with alpha at or below this threshold are treated as transparent and
+/// skipped when pixel data is available (matching 3D Skin Layers' cutoff).
+pub const ALPHA_CUTOFF: u8 = 8;
+
+/// All outer skin layer parts in `PlayerModel`, including split-limb bend
+/// overlays (forearms/elbows, shins/knees, chest/waist).
+pub const OUTER_PARTS: [&str; 16] = [
+    "hat",
+    "jacket",
+    "chest_jacket",
+    "waist_jacket",
+    "right_sleeve",
+    "right_forearm_sleeve",
+    "right_elbow_sleeve",
+    "left_sleeve",
+    "left_forearm_sleeve",
+    "left_elbow_sleeve",
+    "right_pants",
+    "right_shin_pants",
+    "right_knee_pants",
+    "left_pants",
+    "left_shin_pants",
+    "left_knee_pants",
+];
+
+/// Whether `name` is an outer skin layer part on a player model.
+pub fn is_outer_part(name: &str) -> bool {
+    OUTER_PARTS.contains(&name)
+}
+
+/// Whether `name` is an outer sleeve part belonging to the `left` or right arm.
+pub fn is_arm_sleeve(name: &str, left: bool) -> bool {
+    if left {
+        matches!(
+            name,
+            "left_sleeve" | "left_forearm_sleeve" | "left_elbow_sleeve"
+        )
+    } else {
+        matches!(
+            name,
+            "right_sleeve" | "right_forearm_sleeve" | "right_elbow_sleeve"
+        )
+    }
+}
 
 /// One quad: four corners (position in model texels, uv in 0..=1 skin
-/// space) and the outward normal. Corner order matches the mod API's
-/// baked polygons: right-top, left-top, left-bottom, right-bottom as seen
-/// from the front.
+/// space) and the outward normal. Corner order matches Horizon's baked
+/// polygons: right-top, left-top, left-bottom, right-bottom as seen from the
+/// front.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Face {
     pub corners: [([f32; 3], [f32; 2]); 4],
@@ -32,15 +74,16 @@ pub fn depth_of(choice: u32) -> f32 {
 /// Count texels along the actual edges. A rotated quad can run along V
 /// first, and a mirrored one can run backwards. Leave custom UVs alone.
 fn texel_grid(face: &Face) -> Option<(usize, usize)> {
-    let uv = face.corners.map(|(_, uv)| uv.map(|v| v * 64.0));
+    let size = SKIN_SIZE as f32;
+    let uv = face.corners.map(|(_, uv)| uv.map(|v| v * size));
     if !uv
         .iter()
         .flatten()
-        .all(|v| (0.0..=64.0).contains(v) && v.fract() == 0.0)
+        .all(|v| (0.0..=size).contains(v) && (*v - v.round()).abs() < 1e-3)
     {
         return None;
     }
-    let [a, b, c, d] = uv;
+    let [a, b, c, d] = uv.map(|p| p.map(f32::round));
     let u = usize::from(a[0] == b[0]);
     let v = 1 - u;
     if a[v] != b[v] || b[u] != c[u] || c[v] != d[v] || d[u] != a[u] {
@@ -48,7 +91,7 @@ fn texel_grid(face: &Face) -> Option<(usize, usize)> {
     }
     let cols = (a[u] - b[u]).abs() as usize;
     let rows = (c[v] - b[v]).abs() as usize;
-    (cols > 0 && rows > 0).then_some((cols, rows))
+    (cols > 0 && rows > 0 && cols <= 32 && rows <= 32).then_some((cols, rows))
 }
 
 fn difference(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -79,6 +122,7 @@ fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
         a[2] + (b[2] - a[2]) * t,
     ]
 }
+
 fn lerp2(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 }
@@ -103,13 +147,25 @@ fn pushed(p: [f32; 3], normal: [f32; 3], depth: f32) -> [f32; 3] {
     ]
 }
 
-/// Extrude every face: for each texel, the outer quad at `depth` plus the
-/// four side quads joining it to the face. Faces whose uv is not a texel
-/// grid are kept flat, unchanged.
+/// Extrude every face into 3D slabs without skin pixel filtering (fallback when
+/// decoded RGBA pixels are unavailable).
 pub fn extrude(faces: &[Face], depth: f32) -> Vec<Face> {
+    extrude_painted(faces, None, depth)
+}
+
+/// Extrude every face using optional 64x64 RGBA8 skin pixels.
+///
+/// When `skin_rgba` contains at least `64 * 64 * 4` bytes:
+/// - Transparent texels (`alpha <= ALPHA_CUTOFF`) emit no faces.
+/// - Internal walls shared between two adjacent painted texels are omitted.
+///
+/// When `skin_rgba` is `None` (or too short), every grid texel gets an outer
+/// cap and four walls. Non-grid or degenerate faces are left flat, unchanged.
+pub fn extrude_painted(faces: &[Face], skin_rgba: Option<&[u8]>, depth: f32) -> Vec<Face> {
     if !depth.is_finite() || depth <= 0.0 {
         return faces.to_vec();
     }
+    let skin = skin_rgba.filter(|buf| buf.len() >= SKIN_SIZE * SKIN_SIZE * 4);
     let mut out = Vec::new();
     for face in faces {
         let (Some((cols, rows)), Some(normal)) = (texel_grid(face), unit(face.normal)) else {
@@ -128,9 +184,31 @@ pub fn extrude(faces: &[Face], depth: f32) -> Vec<Face> {
             continue;
         }
         let outward = normal.map(|v| v * winding.signum());
-        out.reserve(cols * rows * 5);
+        let is_painted = |col: isize, row: isize| -> bool {
+            if col < 0 || row < 0 || col >= cols as isize || row >= rows as isize {
+                return false;
+            }
+            let Some(rgba) = skin else {
+                return true;
+            };
+            let (col, row) = (col as usize, row as usize);
+            let rt = at(face, cols, rows, col + 1, row).1;
+            let lb = at(face, cols, rows, col, row + 1).1;
+            let center = lerp2(rt, lb, 0.5);
+            let max_idx = (SKIN_SIZE - 1) as f32;
+            let px = (center[0] * SKIN_SIZE as f32).floor().clamp(0.0, max_idx) as usize;
+            let py = (center[1] * SKIN_SIZE as f32).floor().clamp(0.0, max_idx) as usize;
+            rgba[(py * SKIN_SIZE + px) * 4 + 3] > ALPHA_CUTOFF
+        };
+        out.reserve(cols * rows * if skin.is_some() { 2 } else { 5 });
+        // Neighbor grid offsets corresponding to cell edges 0..4:
+        // 0: top (0->1), 1: left (1->2), 2: bottom (2->3), 3: right (3->0).
+        const NEIGHBORS: [(isize, isize); 4] = [(0, -1), (-1, 0), (0, 1), (1, 0)];
         for row in 0..rows {
             for col in 0..cols {
+                if !is_painted(col as isize, row as isize) {
+                    continue;
+                }
                 // Cell corners: right-top, left-top, left-bottom, right-bottom.
                 let cell = [
                     at(face, cols, rows, col + 1, row),
@@ -147,7 +225,10 @@ pub fn extrude(faces: &[Face], depth: f32) -> Vec<Face> {
                 // A boundary UV can sample the neighbouring pixel, filling
                 // transparent holes or punching holes in painted walls.
                 let uv = lerp2(cell[0].1, cell[2].1, 0.5);
-                for edge in 0..4 {
+                for (edge, (dc, dr)) in NEIGHBORS.iter().enumerate() {
+                    if skin.is_some() && is_painted(col as isize + dc, row as isize + dr) {
+                        continue;
+                    }
                     let next = (edge + 1) % 4;
                     let a = cell[edge].0;
                     let b = cell[next].0;
@@ -183,6 +264,18 @@ mod tests {
             ],
             normal: [0.0, 0.0, -1.0],
         }
+    }
+
+    fn blank_skin() -> Vec<u8> {
+        vec![0u8; SKIN_SIZE * SKIN_SIZE * 4]
+    }
+
+    fn paint(skin: &mut [u8], x: usize, y: usize, alpha: u8) {
+        let i = (y * SKIN_SIZE + x) * 4;
+        skin[i] = 200;
+        skin[i + 1] = 100;
+        skin[i + 2] = 50;
+        skin[i + 3] = alpha;
     }
 
     #[test]
@@ -288,5 +381,63 @@ mod tests {
         let faces = [skew, fractional, flat];
         assert_eq!(extrude(&faces, 1.0).len(), faces.len());
         assert_eq!(extrude(&[front()], 0.0), [front()]);
+    }
+
+    #[test]
+    fn transparent_face_emits_no_slabs() {
+        let skin = blank_skin();
+        assert!(extrude_painted(&[front()], Some(&skin), 1.0).is_empty());
+    }
+
+    #[test]
+    fn single_painted_texel_emits_cap_and_four_walls() {
+        let mut skin = blank_skin();
+        paint(&mut skin, 44, 36, 255);
+        // Alpha at cutoff stays transparent.
+        paint(&mut skin, 45, 36, ALPHA_CUTOFF);
+        let out = extrude_painted(&[front()], Some(&skin), 1.0);
+        assert_eq!(out.len(), 5);
+    }
+
+    #[test]
+    fn adjacent_painted_texels_omit_shared_internal_wall() {
+        let mut skin = blank_skin();
+        paint(&mut skin, 44, 36, 255);
+        paint(&mut skin, 45, 36, 255);
+        // Two caps + 6 outer perimeter walls (2 shared internal walls omitted).
+        let out = extrude_painted(&[front()], Some(&skin), 1.0);
+        assert_eq!(out.len(), 8);
+    }
+
+    #[test]
+    fn painted_extrusion_handles_rotated_and_mirrored_faces() {
+        let mut skin = blank_skin();
+        paint(&mut skin, 44, 36, 255);
+        paint(&mut skin, 44, 37, 255);
+        let mut f = front();
+        for _ in 0..4 {
+            assert_eq!(extrude_painted(&[f], Some(&skin), 1.0).len(), 8);
+            f.corners.rotate_left(1);
+        }
+        f.corners.reverse();
+        assert_eq!(extrude_painted(&[f], Some(&skin), 1.0).len(), 8);
+    }
+
+    #[test]
+    fn outer_part_and_arm_sleeve_matchers() {
+        assert!(is_outer_part("hat"));
+        assert!(is_outer_part("jacket"));
+        assert!(is_outer_part("left_sleeve"));
+        assert!(is_outer_part("right_forearm_sleeve"));
+        assert!(is_outer_part("left_knee_pants"));
+        assert!(!is_outer_part("head"));
+        assert!(!is_outer_part("right_arm"));
+
+        assert!(is_arm_sleeve("left_sleeve", true));
+        assert!(is_arm_sleeve("left_elbow_sleeve", true));
+        assert!(!is_arm_sleeve("right_sleeve", true));
+        assert!(is_arm_sleeve("right_sleeve", false));
+        assert!(is_arm_sleeve("right_forearm_sleeve", false));
+        assert!(!is_arm_sleeve("left_sleeve", false));
     }
 }
