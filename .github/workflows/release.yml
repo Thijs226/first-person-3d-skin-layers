@@ -106,16 +106,23 @@ jobs:
           PY
 
       - name: Sign .hmod with minisign
-        if: secrets.MINISIGN_KEY != ''
         working-directory: mod
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
         run: |
+          # Skip signing if no key is configured
+          if [ -z "$MINISIGN_KEY" ]; then
+            echo "MINISIGN_KEY not set, skipping signing."
+            exit 0
+          fi
+
           # Install minisign 2.0.1
           curl -fsSL "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz" -o "$RUNNER_TEMP/minisign.tar.gz"
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
 
           # Write the private key from secrets
-          echo "${{ secrets.MINISIGN_KEY }}" > "$RUNNER_TEMP/horizon-mods.key"
+          echo "$MINISIGN_KEY" > "$RUNNER_TEMP/horizon-mods.key"
           chmod 600 "$RUNNER_TEMP/horizon-mods.key"
 
           # Sign the .hmod (minisign 2.0.1 syntax: -S sign, -s seckey, -m message, -x sigfile, -W no password)
