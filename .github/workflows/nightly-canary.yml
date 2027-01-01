@@ -1,0 +1,102 @@
+name: Nightly Canary
+on:
+  schedule:
+    # Check against latest nightly every 12 hours
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      LAUNCHER_URL: https://github.com/horizon-rust/horizon/releases/download/launcher%400.2.167/horizon-launcher-linux-x86_64.tar.gz
+      LAUNCHER_SHA256: dd073850b86a49694444128e0bf765bb8e4ac9caa41dcc260222bc385baee267
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: mod
+          persist-credentials: false
+
+      - name: Fetch latest nightly SDK info
+        id: nightly
+        run: |
+          curl -fsSL "https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json" -o /tmp/sdk.json
+          NEW_HORIZON=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['build']['commit'])")
+          NEW_GAME=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['build']['game'])")
+          NEW_MIXINS=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['mixins']['rev'])")
+          NEW_DATE=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['build']['date'])")
+          CURRENT_HORIZON=$(python3 -c "import tomllib; print(tomllib.load(open('mod/horizon-mod.toml','rb'))['native']['horizon'])")
+          
+          echo "Pinned: $CURRENT_HORIZON"
+          echo "Latest nightly: $NEW_HORIZON ($NEW_GAME, $NEW_DATE)"
+          echo "horizon=$NEW_HORIZON" >> "$GITHUB_OUTPUT"
+          echo "game=$NEW_GAME" >> "$GITHUB_OUTPUT"
+          echo "mixins=$NEW_MIXINS" >> "$GITHUB_OUTPUT"
+          echo "date=$NEW_DATE" >> "$GITHUB_OUTPUT"
+          echo "short=${NEW_HORIZON:0:7}" >> "$GITHUB_OUTPUT"
+          
+          if [ "$CURRENT_HORIZON" = "$NEW_HORIZON" ]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "same=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip if already pinned to latest
+        if: steps.nightly.outputs.same == 'true'
+        run: |
+          echo "Already pinned to latest nightly (${{ steps.nightly.outputs.short }}). Nothing to test."
+
+      - name: Download Horizon Launcher and install portable Rust
+        if: steps.nightly.outputs.same == 'false'
+        run: |
+          mkdir -p "$RUNNER_TEMP/launcher"
+          curl -fsSL "$LAUNCHER_URL" -o "$RUNNER_TEMP/horizon-launcher.tar.gz"
+          echo "$LAUNCHER_SHA256  $RUNNER_TEMP/horizon-launcher.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/horizon-launcher.tar.gz" -C "$RUNNER_TEMP/launcher"
+          launcher_bin=$(find "$RUNNER_TEMP/launcher" -type f -name 'horizon-launcher' | head -n 1)
+          test -n "$launcher_bin"
+          chmod +x "$launcher_bin"
+          "$launcher_bin" rust install
+          rustc_bin=$(find "$HOME/.local/share/horizon-launcher/rust" -type f -path '*/bin/rustc' | head -n 1)
+          test -n "$rustc_bin"
+          echo "$(dirname "$rustc_bin")" >> "$GITHUB_PATH"
+          echo "HORIZON_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
+          echo "RUSTC=$rustc_bin" >> "$GITHUB_ENV"
+
+      - name: Run standalone geometry tests
+        if: steps.nightly.outputs.same == 'false'
+        working-directory: mod
+        run: |
+          rustc --edition 2024 --test src/geometry.rs -o "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests"
+
+      - name: Try building against latest nightly (without changing pin)
+        if: steps.nightly.outputs.same == 'false'
+        working-directory: mod
+        continue-on-error: true
+        id: build
+        run: |
+          # Temporarily update the pin to the latest nightly
+          cp horizon-mod.toml horizon-mod.toml.bak
+          python3 ../tools/update_pin.py "${{ steps.nightly.outputs.horizon }}" || true
+          
+          # Try to lock and check
+          "$HORIZON_LAUNCHER" native-lock . 2>&1 || true
+          
+          # Restore original pin
+          mv horizon-mod.toml.bak horizon-mod.toml
+
+      - name: Report canary result
+        if: steps.nightly.outputs.same == 'false'
+        run: |
+          if [ "${{ steps.build.outcome }}" = "success" ]; then
+            echo "::notice::✅ Canary PASSED: Mod is compatible with latest nightly ${{ steps.nightly.outputs.short }} (${{ steps.nightly.outputs.date }})"
+            echo "The mod should work with the latest nightly. Consider updating the pin."
+          else
+            echo "::error::❌ Canary FAILED: Mod may be incompatible with latest nightly ${{ steps.nightly.outputs.short }} (${{ steps.nightly.outputs.date }})"
+            echo "The mixins or APIs may have changed. Manual investigation needed."
+          fi

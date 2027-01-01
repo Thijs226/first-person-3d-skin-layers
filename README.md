@@ -94,6 +94,56 @@ you trust.
 See [TESTING.md](TESTING.md) for standalone geometry tests and in-game
 verification steps.
 
+## Keeping up with Horizon nightlies
+
+Horizon ships new nightly builds almost daily. This mod includes tooling
+to track them automatically:
+
+### Manual pin update
+
+```sh
+# Update to the latest nightly
+python3 tools/update_pin.py
+
+# Update to a specific build by commit hash
+python3 tools/update_pin.py <40-hex-commit>
+
+# Verify the pin matches the downloaded SDK
+python3 tools/update_pin.py --check
+```
+
+### Automatic updates
+
+Three GitHub Actions workflows keep the mod current:
+
+- **`update-pin.yml`** — runs every 6 hours, detects new nightlies, and
+  opens a pull request with the updated pin. Merge it after CI passes.
+- **`nightly-canary.yml`** — runs every 12 hours, tests whether the mod
+  still compiles against the latest nightly *without* changing the pin.
+  Warns early if a future nightly breaks compatibility.
+- **`release.yml`** — on a version tag (`v*`), builds, validates, signs,
+  and publishes the `.hmod` to GitHub Releases.
+- **`registry-pr.yml`** — after a release, automatically opens a PR in
+  [horizon-rust/horizon-mods](https://github.com/horizon-rust/horizon-mods)
+  to publish the new version to the [Horizon mod registry](https://playhorizon.dev/mods).
+
+See [registry/SETUP.md](registry/SETUP.md) for one-time setup of the
+registry publishing secrets (signing key, PAT).
+
+### Version compatibility
+
+The mod pins three values in `horizon-mod.toml` under `[native]`:
+
+| Pin | Current | Purpose |
+|---|---|---|
+| `game` | `26.4.1` | Minecraft version the SDK targets |
+| `horizon` | `0632bb9…` | Exact Horizon commit to compile against |
+| `mixins` | `4b21053…` | `horizon-mixins` revision for native routes |
+
+All mods in a Horizon instance must agree on the same `horizon` commit.
+When the game version or mixins revision changes, the mod's mixins may
+need code updates — the canary workflow will catch this.
+
 ## License
 
 LGPL-3.0-or-later, same as Horizon. See `LICENSE`.

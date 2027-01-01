@@ -1,0 +1,106 @@
+name: Update Horizon Pin
+on:
+  schedule:
+    # Check for new nightlies every 6 hours
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Specific Horizon commit to pin (40 hex chars, leave empty for latest nightly)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-and-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+
+      - name: Check for new nightly and update pin
+        id: update
+        run: |
+          # Fetch the latest nightly SDK info
+          SDK_URL="https://github.com/horizon-rust/horizon/releases/download/nightly/sdk.json"
+          if [ -n "${{ github.event.inputs.commit }}" ]; then
+            SDK_URL="https://github.com/horizon-rust/horizon/releases/download/sdk-${{ github.event.inputs.commit }}/sdk.json"
+          fi
+          
+          curl -fsSL "$SDK_URL" -o /tmp/sdk.json
+          
+          NEW_HORIZON=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['build']['commit'])")
+          NEW_GAME=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['build']['game'])")
+          NEW_MIXINS=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['mixins']['rev'])")
+          NEW_DATE=$(python3 -c "import json; print(json.load(open('/tmp/sdk.json'))['build']['date'])")
+          
+          CURRENT_HORIZON=$(python3 -c "import tomllib; print(tomllib.load(open('horizon-mod.toml','rb'))['native']['horizon'])")
+          
+          echo "Current pin: $CURRENT_HORIZON"
+          echo "Latest nightly: $NEW_HORIZON ($NEW_GAME, $NEW_DATE)"
+          
+          if [ "$CURRENT_HORIZON" = "$NEW_HORIZON" ]; then
+            echo "Already up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          
+          echo "New nightly detected! Updating pin..."
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "new_horizon=$NEW_HORIZON" >> "$GITHUB_OUTPUT"
+          echo "new_game=$NEW_GAME" >> "$GITHUB_OUTPUT"
+          echo "new_mixins=$NEW_MIXINS" >> "$GITHUB_OUTPUT"
+          echo "new_date=$NEW_DATE" >> "$GITHUB_OUTPUT"
+          echo "short_horizon=${NEW_HORIZON:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Run update_pin.py
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          if [ -n "${{ github.event.inputs.commit }}" ]; then
+            python3 tools/update_pin.py "${{ github.event.inputs.commit }}"
+          else
+            python3 tools/update_pin.py
+          fi
+
+      - name: Verify the update
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          python3 -c "
+          import tomllib
+          with open('horizon-mod.toml', 'rb') as f:
+              native = tomllib.load(f)['native']
+          assert native['horizon'] == '${{ steps.update.outputs.new_horizon }}', f\"horizon mismatch: {native['horizon']}\"
+          assert native['game'] == '${{ steps.update.outputs.new_game }}', f\"game mismatch: {native['game']}\"
+          assert native['mixins'] == '${{ steps.update.outputs.new_mixins }}', f\"mixins mismatch: {native['mixins']}\"
+          print('Pin verified OK')
+          "
+
+      - name: Create Pull Request
+        if: steps.update.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: chore/update-horizon-pin-${{ steps.update.outputs.short_horizon }}
+          delete-branch: true
+          title: "chore: pin Horizon SDK ${{ steps.update.outputs.short_horizon }} ({{ steps.update.outputs.new_date }})"
+          body: |
+            Automated pin update to the latest Horizon nightly build.
+
+            | | Old | New |
+            |---|---|---|
+            | **Horizon** | `${{ steps.update.outputs.new_horizon }}` | `${{ steps.update.outputs.new_horizon }}` |
+            | **Game** | 26.4.1 | ${{ steps.update.outputs.new_game }} |
+            | **Mixins** | `4b21053` | `${{ steps.update.outputs.new_mixins }}` |
+            | **Date** | | ${{ steps.update.outputs.new_date }} |
+
+            Update command used: \`python3 tools/update_pin.py\`
+
+            The CI workflow will validate that the mod compiles against the new SDK.
+          labels: dependencies, automated
+          commit-message: "chore: pin Horizon SDK ${{ steps.update.outputs.short_horizon }}"
+          base: main
