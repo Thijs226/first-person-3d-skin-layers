@@ -124,7 +124,8 @@ jobs:
           # Install minisign 2.0.1
           curl -fsSL "https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz" -o "$RUNNER_TEMP/minisign.tar.gz"
           tar -xzf "$RUNNER_TEMP/minisign.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/minisign-linux/x86_64" >> "$GITHUB_PATH"
+          MINISIGN_BIN="$RUNNER_TEMP/minisign-linux/x86_64/minisign"
+          chmod +x "$MINISIGN_BIN"
 
           # Write the private key from secrets
           echo "$MINISIGN_KEY" > "$RUNNER_TEMP/horizon-mods.key"
@@ -132,7 +133,7 @@ jobs:
 
           # Sign the .hmod (minisign 2.0.1 syntax: -S sign, -s seckey, -m message, -x sigfile, -W no password)
           hmod="target/horizon-mod/first_person_3d_skin_layers.hmod"
-          minisign -S -E -W -s "$RUNNER_TEMP/horizon-mods.key" -m "$hmod" -x "$hmod.minisig"
+          "$MINISIGN_BIN" -S -E -W -s "$RUNNER_TEMP/horizon-mods.key" -m "$hmod" -x "$hmod.minisig"
 
           echo "Signed: $hmod.minisig"
 
