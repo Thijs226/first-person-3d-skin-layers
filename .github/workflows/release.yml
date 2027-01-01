@@ -131,9 +131,9 @@ jobs:
           echo "$MINISIGN_KEY" > "$RUNNER_TEMP/horizon-mods.key"
           chmod 600 "$RUNNER_TEMP/horizon-mods.key"
 
-          # Sign the .hmod (minisign 2.0.1 syntax: -S sign, -s seckey, -m message, -x sigfile, -W no password)
+          # Sign the .hmod (minisign 2.0.1: -S sign, -s seckey, -m message, -x sigfile, -W no password)
           hmod="target/horizon-mod/first_person_3d_skin_layers.hmod"
-          "$MINISIGN_BIN" -S -E -W -s "$RUNNER_TEMP/horizon-mods.key" -m "$hmod" -x "$hmod.minisig"
+          "$MINISIGN_BIN" -S -W -s "$RUNNER_TEMP/horizon-mods.key" -m "$hmod" -x "$hmod.minisig"
 
           echo "Signed: $hmod.minisig"
 
