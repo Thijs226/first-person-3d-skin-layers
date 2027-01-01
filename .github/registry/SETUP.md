@@ -109,7 +109,7 @@ changelog = "Description of changes."
 ## Registry Entry Reference
 
 A reference copy of the registry entry is at
-[`registry/first_person_3d_skin_layers.toml`](registry/first_person_3d_skin_layers.toml).
+[`.github/registry/entry.toml.txt`](.github/registry/entry.toml.txt).
 Update the `sha256` placeholder with the actual hash before submitting.
 
 ## How Owner Auto-Merge Works
