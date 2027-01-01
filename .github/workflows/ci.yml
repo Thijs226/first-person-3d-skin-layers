@@ -17,6 +17,11 @@ jobs:
           path: mod
           persist-credentials: false
 
+      - name: Install system dependencies for Horizon Launcher
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-0 libxkbcommon0
+
       - name: Download Horizon Launcher and install portable Rust
         run: |
           mkdir -p "$RUNNER_TEMP/launcher"

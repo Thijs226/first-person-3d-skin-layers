@@ -50,6 +50,12 @@ jobs:
         run: |
           echo "Already pinned to latest nightly (${{ steps.nightly.outputs.short }}). Nothing to test."
 
+      - name: Install system dependencies for Horizon Launcher
+        if: steps.nightly.outputs.same == 'false'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-0 libxkbcommon0
+
       - name: Download Horizon Launcher and install portable Rust
         if: steps.nightly.outputs.same == 'false'
         run: |
