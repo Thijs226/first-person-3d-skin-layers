@@ -103,13 +103,13 @@ to track them automatically:
 
 ```sh
 # Update to the latest nightly
-python3 tools/update_pin.py
+python3 .github/update_pin.py
 
 # Update to a specific build by commit hash
-python3 tools/update_pin.py <40-hex-commit>
+python3 .github/update_pin.py <40-hex-commit>
 
 # Verify the pin matches the downloaded SDK
-python3 tools/update_pin.py --check
+python3 .github/update_pin.py --check
 ```
 
 ### Automatic updates
@@ -127,7 +127,7 @@ Three GitHub Actions workflows keep the mod current:
   [horizon-rust/horizon-mods](https://github.com/horizon-rust/horizon-mods)
   to publish the new version to the [Horizon mod registry](https://playhorizon.dev/mods).
 
-See [registry/SETUP.md](registry/SETUP.md) for one-time setup of the
+See [.github/registry/SETUP.md](.github/registry/SETUP.md) for one-time setup of the
 registry publishing secrets (signing key, PAT).
 
 ### Version compatibility

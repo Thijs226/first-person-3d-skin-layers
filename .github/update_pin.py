@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Move this mod to another Horizon build.
 
-    python3 tools/update_pin.py            the current Nightly's build
-    python3 tools/update_pin.py <commit>   a build with an sdk-<commit> release
-    python3 tools/update_pin.py --check    the pins agree with the fetched SDK
+    python3 .github/update_pin.py            the current Nightly's build
+    python3 .github/update_pin.py <commit>   a build with an sdk-<commit> release
+    python3 .github/update_pin.py --check    the pins agree with the fetched SDK
 
 The game version, Horizon commit and mixins revision in horizon-mod.toml come
 from that build's sdk.json. Nothing is written unless every one of them could

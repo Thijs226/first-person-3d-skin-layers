@@ -62,9 +62,9 @@ jobs:
         if: steps.update.outputs.changed == 'true'
         run: |
           if [ -n "${{ github.event.inputs.commit }}" ]; then
-            python3 tools/update_pin.py "${{ github.event.inputs.commit }}"
+            python3 .github/update_pin.py "${{ github.event.inputs.commit }}"
           else
-            python3 tools/update_pin.py
+            python3 .github/update_pin.py
           fi
 
       - name: Verify the update
@@ -98,7 +98,7 @@ jobs:
             | **Mixins** | `4b21053` | `${{ steps.update.outputs.new_mixins }}` |
             | **Date** | | ${{ steps.update.outputs.new_date }} |
 
-            Update command used: \`python3 tools/update_pin.py\`
+            Update command used: \`python3 .github/update_pin.py\`
 
             The CI workflow will validate that the mod compiles against the new SDK.
           labels: dependencies, automated
